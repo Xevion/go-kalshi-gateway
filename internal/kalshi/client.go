@@ -33,7 +33,7 @@ func (e *APIError) Unwrap() error {
 
 type Client struct {
 	httpClient   *resty.Client
-	cache        *ristretto.Cache[string, any]
+	cache        *ristretto.Cache[string, *RichMarket]
 	singleFlight singleflight.Group
 	logger       *slog.Logger
 	cacheTTL     time.Duration
@@ -72,10 +72,39 @@ func NewClient(baseURL string, timeout time.Duration, cacheSize int64, logger *s
 		opt(options)
 	}
 
-	cache, err := ristretto.NewCache(&ristretto.Config[string, any]{
+	cache, err := ristretto.NewCache(&ristretto.Config[string, *RichMarket]{
 		NumCounters: cacheSize * 10,
 		MaxCost:     cacheSize,
 		BufferItems: 64,
+		Cost: func(rm *RichMarket) int64 {
+			if rm == nil {
+				return 0
+			}
+			// Base overhead: RichMarket struct + pointers + time.Time
+			size := int64(64)
+
+			if rm.Market != nil {
+				// Market struct overhead + fixed-size fields (13 ints + 3 time.Time = ~128 bytes)
+				size += 128
+				// Variable-size strings
+				size += int64(len(rm.Market.Ticker) + len(rm.Market.EventTicker) +
+					len(rm.Market.Title) + len(rm.Market.Subtitle) +
+					len(rm.Market.Status))
+			}
+
+			if rm.Orderbook != nil {
+				// Slice headers + OrderbookLevel is 16 bytes (2 ints)
+				size += 48 + int64(len(rm.Orderbook.Yes)+len(rm.Orderbook.No))*16
+			}
+
+			// Trade: struct overhead ~56 bytes + variable strings
+			for i := range rm.RecentTrades {
+				t := &rm.RecentTrades[i]
+				size += 56 + int64(len(t.TradeID)+len(t.Ticker)+len(t.TakerSide))
+			}
+
+			return size
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create cache: %w", err)
@@ -107,12 +136,12 @@ func (c *Client) Close() error {
 	return c.httpClient.Close()
 }
 
-func (c *Client) getCached(key string) (any, bool) {
+func (c *Client) getCached(key string) (*RichMarket, bool) {
 	return c.cache.Get(key)
 }
 
-func (c *Client) setCache(key string, value any, ttl time.Duration) {
-	c.cache.SetWithTTL(key, value, 1, ttl)
+func (c *Client) setCache(key string, value *RichMarket, ttl time.Duration) {
+	c.cache.SetWithTTL(key, value, 0, ttl) // Cost callback calculates size
 }
 
 func (c *Client) handleAPIResponse(resp *resty.Response, op, ticker string, err error) error {
@@ -192,20 +221,16 @@ func (c *Client) GetRichMarket(ctx context.Context, ticker string) (*RichMarket,
 
 	if c.cacheTTL > 0 {
 		if cached, found := c.getCached(cacheKey); found {
-			if rich, ok := cached.(*RichMarket); ok {
-				c.logger.Debug("cache hit", "ticker", ticker)
-				return rich, nil
-			}
+			c.logger.Debug("cache hit", "ticker", ticker)
+			return cached, nil
 		}
 	}
 
 	result, err, _ := c.singleFlight.Do(cacheKey, func() (any, error) {
 		if c.cacheTTL > 0 {
 			if cached, found := c.getCached(cacheKey); found {
-				if rich, ok := cached.(*RichMarket); ok {
-					c.logger.Debug("cache hit after singleflight", "ticker", ticker)
-					return rich, nil
-				}
+				c.logger.Debug("cache hit after singleflight", "ticker", ticker)
+				return cached, nil
 			}
 			c.logger.Debug("cache miss, fetching", "ticker", ticker)
 		}
