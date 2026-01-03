@@ -25,7 +25,7 @@ const (
 	defaultEnv         = "production"
 )
 
-type Config struct {
+type ServerConfig struct {
 	Host      string
 	Port      string
 	KalshiURL string
@@ -37,11 +37,11 @@ type Config struct {
 	MockJitter    *time.Duration
 	MockErrorRate *float64
 
-	// Cache configuration (nil = use default, 0 disables)
-	CacheTTL *time.Duration
+	// Cache configuration (nil = use default 1.0, 0 disables)
+	CacheTTLMultiplier *float64
 }
 
-func NewConfig() (*Config, error) {
+func NewConfig() (*ServerConfig, error) {
 	logger := setupLogger()
 
 	port := os.Getenv("PORT")
@@ -69,14 +69,14 @@ func NewConfig() (*Config, error) {
 	mockJitter := parseDurationPtr(os.Getenv("MOCK_JITTER"))
 	mockErrorRate := parseFloatPtr(os.Getenv("MOCK_ERROR_RATE"))
 
-	cacheTTL := parseDurationPtr(os.Getenv("CACHE_TTL"))
+	cacheTTLMultiplier := parseFloatPtr(os.Getenv("CACHE_TTL_MULTIPLIER"))
 
 	if err := validatePort(port); err != nil {
 		return nil, fmt.Errorf("invalid port: %w", err)
 	}
 
-	if err := validateCacheTTL(cacheTTL); err != nil {
-		return nil, fmt.Errorf("invalid cache TTL: %w", err)
+	if err := validateCacheTTLMultiplier(cacheTTLMultiplier); err != nil {
+		return nil, fmt.Errorf("invalid cache TTL multiplier: %w", err)
 	}
 
 	logger.Debug("configuration",
@@ -87,16 +87,16 @@ func NewConfig() (*Config, error) {
 		"mock_mode", mockMode,
 	)
 
-	return &Config{
-		Host:          host,
-		Port:          port,
-		KalshiURL:     kalshiURL,
-		Logger:        logger,
-		MockMode:      mockMode,
-		MockLatency:   mockLatency,
-		MockJitter:    mockJitter,
-		MockErrorRate: mockErrorRate,
-		CacheTTL:      cacheTTL,
+	return &ServerConfig{
+		Host:               host,
+		Port:               port,
+		KalshiURL:          kalshiURL,
+		Logger:             logger,
+		MockMode:           mockMode,
+		MockLatency:        mockLatency,
+		MockJitter:         mockJitter,
+		MockErrorRate:      mockErrorRate,
+		CacheTTLMultiplier: cacheTTLMultiplier,
 	}, nil
 }
 
@@ -133,14 +133,14 @@ func validatePort(port string) error {
 	return nil
 }
 
-func validateCacheTTL(ttl *time.Duration) error {
-	if ttl != nil && *ttl < 0 {
-		return fmt.Errorf("cache TTL cannot be negative: %v", *ttl)
+func validateCacheTTLMultiplier(multiplier *float64) error {
+	if multiplier != nil && *multiplier < 0 {
+		return fmt.Errorf("cache TTL multiplier cannot be negative: %v", *multiplier)
 	}
 	return nil
 }
 
-func Run(cfg *Config) error {
+func Run(cfg *ServerConfig) error {
 	var opts []kalshi.ClientOption
 
 	if cfg.MockMode {
@@ -149,7 +149,7 @@ func Run(cfg *Config) error {
 			"jitter", cfg.MockJitter,
 			"error_rate", cfg.MockErrorRate,
 		)
-		transport := mock.NewTransport(mock.Config{
+		transport := mock.NewTransport(mock.MockConfig{
 			Latency:   cfg.MockLatency,
 			Jitter:    cfg.MockJitter,
 			ErrorRate: cfg.MockErrorRate,
@@ -157,9 +157,9 @@ func Run(cfg *Config) error {
 		opts = append(opts, kalshi.WithTransport(transport))
 	}
 
-	if cfg.CacheTTL != nil {
-		cfg.Logger.Info("custom cache TTL", "ttl", *cfg.CacheTTL)
-		opts = append(opts, kalshi.WithCacheTTL(cfg.CacheTTL))
+	if cfg.CacheTTLMultiplier != nil {
+		cfg.Logger.Info("custom cache TTL multiplier", "multiplier", *cfg.CacheTTLMultiplier)
+		opts = append(opts, kalshi.WithCacheTTLMultiplier(*cfg.CacheTTLMultiplier))
 	}
 
 	kalshiClient, err := kalshi.NewClient(cfg.KalshiURL, defaultHTTPTimeout, defaultCacheSize, cfg.Logger, opts...)

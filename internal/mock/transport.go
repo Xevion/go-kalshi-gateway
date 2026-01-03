@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"math/rand"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,28 +13,58 @@ import (
 	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
 )
 
-// Config configures mock transport behavior.
-// All fields are optional pointers - nil means use default (typically zero/disabled).
-type Config struct {
-	Latency      *time.Duration // Base latency added to each request (nil = 0)
-	Jitter       *time.Duration // Random ± jitter added to latency (nil = 0)
-	ErrorRate    *float64       // 0.0-1.0, probability of returning 500 (nil = 0)
-	NotFoundRate *float64       // 0.0-1.0, probability of returning 404 (nil = 0)
+type MockConfig struct {
+	Latency      *time.Duration
+	Jitter       *time.Duration
+	ErrorRate    *float64
+	NotFoundRate *float64
 }
 
-// Transport implements http.RoundTripper for in-process mocking
 type Transport struct {
-	config Config
+	config MockConfig
+	routes []route
 }
 
-// NewTransport creates a transport that serves mock Kalshi API responses
-func NewTransport(cfg Config) *Transport {
-	return &Transport{config: cfg}
+type route struct {
+	pattern string
+	handler routeHandler
 }
 
-// RoundTrip implements http.RoundTripper
+type routeHandler func(params map[string]string, req *http.Request) *http.Response
+
+func NewTransport(cfg MockConfig) *Transport {
+	t := &Transport{config: cfg}
+	t.routes = t.buildRoutes()
+	return t
+}
+
+// buildRoutes defines all mock API routes.
+// Order matters: more specific patterns must come before less specific ones.
+func (t *Transport) buildRoutes() []route {
+	return []route{
+		{"/markets/{ticker}/orderbook", t.handleGetOrderbook},
+		{"/markets/{ticker}/trades", t.handleGetTrades},
+		{"/markets/{ticker}", t.handleGetMarket},
+		{"/markets", t.handleListMarkets},
+		{"/series", t.handleListSeries},
+		{"/events/{eventTicker}", t.handleGetEvent},
+		{"/exchange/status", t.handleExchangeStatus},
+		{"/exchange/schedule", t.handleExchangeSchedule},
+		{"/search/tags_by_categories", t.handleCategories},
+	}
+}
+
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// Simulate latency
+	t.simulateLatency()
+
+	if resp := t.simulateErrors(); resp != nil {
+		return resp, nil
+	}
+
+	return t.handleRequest(req), nil
+}
+
+func (t *Transport) simulateLatency() {
 	latency := time.Duration(0)
 	if t.config.Latency != nil {
 		latency = *t.config.Latency
@@ -47,108 +77,188 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if latency > 0 || jitter > 0 {
 		delay := latency
 		if jitter > 0 {
-			jitterAmount := time.Duration(rand.Int63n(int64(jitter)*2)) - jitter
+			jitterAmount := time.Duration(rand.Int64N(int64(jitter)*2)) - jitter
 			delay += jitterAmount
 		}
 		if delay > 0 {
 			time.Sleep(delay)
 		}
 	}
+}
 
-	// Simulate errors
+func (t *Transport) simulateErrors() *http.Response {
 	if t.config.ErrorRate != nil && *t.config.ErrorRate > 0 && rand.Float64() < *t.config.ErrorRate {
-		return t.errorResponse(http.StatusInternalServerError, "simulated server error"), nil
+		return t.errorResponse(http.StatusInternalServerError, "simulated server error")
 	}
-
 	if t.config.NotFoundRate != nil && *t.config.NotFoundRate > 0 && rand.Float64() < *t.config.NotFoundRate {
-		return t.errorResponse(http.StatusNotFound, "simulated not found"), nil
+		return t.errorResponse(http.StatusNotFound, "simulated not found")
+	}
+	return nil
+}
+
+func extractPath(fullPath string) string {
+	const prefix = "/trade-api/v2"
+	if strings.HasPrefix(fullPath, prefix) {
+		return fullPath[len(prefix):]
+	}
+	return fullPath
+}
+
+func matchRoute(pattern, path string) map[string]string {
+	patternParts := strings.Split(pattern, "/")
+	pathParts := strings.Split(path, "/")
+
+	if len(patternParts) != len(pathParts) {
+		return nil
 	}
 
-	// Route the request
-	return t.handleRequest(req), nil
+	params := make(map[string]string)
+	for i, pp := range patternParts {
+		if strings.HasPrefix(pp, "{") && strings.HasSuffix(pp, "}") {
+			paramName := pp[1 : len(pp)-1]
+			params[paramName] = pathParts[i]
+		} else if pp != pathParts[i] {
+			return nil
+		}
+	}
+	return params
 }
 
 func (t *Transport) handleRequest(req *http.Request) *http.Response {
-	path := req.URL.Path
+	path := extractPath(req.URL.Path)
 
-	// Find the /markets/ portion of the path (handles baseURL prefixes)
-	marketsIdx := strings.Index(path, "/markets/")
-	if marketsIdx == -1 {
-		return t.errorResponse(http.StatusNotFound, "route not found")
-	}
-
-	// Extract the path starting from /markets/
-	marketPath := path[marketsIdx:]
-
-	// GET /markets/{ticker}/orderbook
-	if strings.HasSuffix(marketPath, "/orderbook") {
-		ticker := strings.TrimPrefix(marketPath, "/markets/")
-		ticker = strings.TrimSuffix(ticker, "/orderbook")
-		return t.handleGetOrderbook(ticker)
-	}
-
-	// GET /markets/{ticker}/trades
-	if strings.HasSuffix(marketPath, "/trades") {
-		ticker := strings.TrimPrefix(marketPath, "/markets/")
-		ticker = strings.TrimSuffix(ticker, "/trades")
-		limit := 20
-		if l := req.URL.Query().Get("limit"); l != "" {
-			if parsed, err := strconv.Atoi(l); err == nil {
-				limit = parsed
-			}
+	for _, r := range t.routes {
+		if params := matchRoute(r.pattern, path); params != nil {
+			return r.handler(params, req)
 		}
-		return t.handleGetTrades(ticker, limit)
-	}
-
-	// GET /markets/{ticker}
-	ticker := strings.TrimPrefix(marketPath, "/markets/")
-	if ticker != "" && !strings.Contains(ticker, "/") {
-		return t.handleGetMarket(ticker)
 	}
 
 	return t.errorResponse(http.StatusNotFound, "route not found")
 }
 
-func (t *Transport) handleGetMarket(ticker string) *http.Response {
+func getOrGenerate[T any](ticker string, mockFn, fixtureFn func(string) T) (T, bool) {
+	var zero T
 	if strings.HasPrefix(ticker, "INVALID-") {
-		return t.errorResponse(http.StatusNotFound, "market not found")
+		return zero, false
 	}
-	var market *kalshi.Market
 	if strings.HasPrefix(ticker, "MOCK-") {
-		market = GenerateMockMarket(ticker)
-	} else {
-		market = GetFixtureMarket(ticker)
+		return mockFn(ticker), true
 	}
-	body := map[string]any{"market": market}
-	return t.jsonResponse(http.StatusOK, body)
+	return fixtureFn(ticker), true
 }
 
-func (t *Transport) handleGetOrderbook(ticker string) *http.Response {
-	if strings.HasPrefix(ticker, "INVALID-") {
+func (t *Transport) handleGetMarket(params map[string]string, _ *http.Request) *http.Response {
+	ticker := params["ticker"]
+	market, ok := getOrGenerate(ticker, GenerateMockMarket, GetFixtureMarket)
+	if !ok {
 		return t.errorResponse(http.StatusNotFound, "market not found")
 	}
-	var orderbook *kalshi.Orderbook
-	if strings.HasPrefix(ticker, "MOCK-") {
-		orderbook = GenerateMockOrderbook(ticker)
-	} else {
-		orderbook = GetFixtureOrderbook(ticker)
-	}
-	body := map[string]any{"orderbook": orderbook}
-	return t.jsonResponse(http.StatusOK, body)
+	return t.jsonResponse(http.StatusOK, map[string]any{"market": market})
 }
 
-func (t *Transport) handleGetTrades(ticker string, limit int) *http.Response {
+func (t *Transport) handleGetOrderbook(params map[string]string, _ *http.Request) *http.Response {
+	ticker := params["ticker"]
+	orderbook, ok := getOrGenerate(ticker, GenerateMockOrderbook, GetFixtureOrderbook)
+	if !ok {
+		return t.errorResponse(http.StatusNotFound, "market not found")
+	}
+	return t.jsonResponse(http.StatusOK, map[string]any{"orderbook": orderbook})
+}
+
+func (t *Transport) handleGetTrades(params map[string]string, req *http.Request) *http.Response {
+	ticker := params["ticker"]
+
+	limit := 20
+	if l := req.URL.Query().Get("limit"); l != "" {
+		if parsed, err := strconv.Atoi(l); err == nil {
+			limit = parsed
+		}
+	}
+
 	if strings.HasPrefix(ticker, "INVALID-") {
 		return t.errorResponse(http.StatusNotFound, "market not found")
 	}
+
 	var trades []kalshi.Trade
 	if strings.HasPrefix(ticker, "MOCK-") {
 		trades = GenerateMockTrades(ticker, limit)
 	} else {
 		trades = GetFixtureTrades(ticker, limit)
 	}
-	body := map[string]any{"trades": trades}
-	return t.jsonResponse(http.StatusOK, body)
+
+	return t.jsonResponse(http.StatusOK, map[string]any{"trades": trades})
+}
+
+func (t *Transport) handleListMarkets(_ map[string]string, req *http.Request) *http.Response {
+	params := kalshi.MarketListParams{
+		Status:       req.URL.Query().Get("status"),
+		EventTicker:  req.URL.Query().Get("event_ticker"),
+		SeriesTicker: req.URL.Query().Get("series_ticker"),
+		Cursor:       req.URL.Query().Get("cursor"),
+	}
+
+	if l := req.URL.Query().Get("limit"); l != "" {
+		if parsed, err := strconv.Atoi(l); err == nil {
+			params.Limit = parsed
+		}
+	}
+
+	markets := GetMarkets(params)
+
+	return t.jsonResponse(http.StatusOK, map[string]any{
+		"markets": markets,
+		"cursor":  "", // Mock doesn't implement real pagination
+	})
+}
+
+func (t *Transport) handleListSeries(_ map[string]string, req *http.Request) *http.Response {
+	category := req.URL.Query().Get("category")
+	series := GetSeriesByCategory(category)
+
+	return t.jsonResponse(http.StatusOK, map[string]any{
+		"series": series,
+		"cursor": "", // Mock doesn't implement real pagination
+	})
+}
+
+func (t *Transport) handleGetEvent(params map[string]string, _ *http.Request) *http.Response {
+	eventTicker := params["eventTicker"]
+
+	if strings.HasPrefix(eventTicker, "INVALID-") {
+		return t.errorResponse(http.StatusNotFound, "event not found")
+	}
+
+	event := GetEvent(eventTicker)
+	if event == nil {
+		return t.errorResponse(http.StatusNotFound, "event not found")
+	}
+
+	return t.jsonResponse(http.StatusOK, map[string]any{
+		"event":   event,
+		"markets": event.Markets,
+	})
+}
+
+func (t *Transport) handleExchangeStatus(_ map[string]string, _ *http.Request) *http.Response {
+	return t.jsonResponse(http.StatusOK, map[string]any{
+		"exchange_active":                true,
+		"trading_active":                 true,
+		"exchange_estimated_resume_time": nil,
+	})
+}
+
+func (t *Transport) handleExchangeSchedule(_ map[string]string, _ *http.Request) *http.Response {
+	schedule := GetExchangeStatus().Schedule
+	return t.jsonResponse(http.StatusOK, map[string]any{
+		"schedule": schedule,
+	})
+}
+
+func (t *Transport) handleCategories(_ map[string]string, _ *http.Request) *http.Response {
+	categories := GetCategories()
+	return t.jsonResponse(http.StatusOK, map[string]any{
+		"tags_by_categories": categories,
+	})
 }
 
 func must[T any](v T, err error) T {

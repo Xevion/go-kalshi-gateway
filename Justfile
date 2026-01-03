@@ -21,7 +21,7 @@ test:
 bench-go:
     go test -bench=. -benchmem ./internal/server/
 
-# Run vegeta benchmark: just bench [rate[/duration]] [--tickers N] [--notfound P%] [--errors P%] [--latency <lat>[/<jitter>]] [--cache <ttl>] [--logs [level]] [-- vegeta-args...]
+# Run vegeta benchmark: just bench [rate[/duration]] [--tickers N] [--notfound P%] [--errors P%] [--latency <lat>[/<jitter>]] [--cache <multiplier>] [--logs [level]] [-- vegeta-args...]
 [script("bun")]
 bench *args:
     const args = "{{args}}".split(" ").filter(Boolean);
@@ -45,7 +45,7 @@ bench *args:
     let rate = 50000, duration = "10s", errorRate = 0;
     let tickers = 1000, notFoundRate = 0.02;
     let latency: string | null = null, jitter = "2ms";
-    let cacheTTL: string | null = null; // null = server default, "0" disables
+    let cacheMultiplier: string | null = null; // null = server default (1.0), "0" disables
     let logLevel: string | null = null; // null = no logs, otherwise error/warn/info/debug
     let vegetaArgs: string[] = []; // extra args passed to vegeta after --
 
@@ -62,12 +62,12 @@ bench *args:
       }
       if (arg === "--cache") {
         const next = args[i + 1];
-        // Handle "0" or duration like "2s", "500ms"
+        // Handle multiplier like "0", "0.5", "1.5"
         if (next && !next.startsWith("--")) {
-          cacheTTL = next;
+          cacheMultiplier = next;
           i++;
         } else {
-          cacheTTL = "0"; // --cache alone means disable
+          cacheMultiplier = "0"; // --cache alone means disable
         }
         continue;
       }
@@ -138,7 +138,7 @@ bench *args:
       API_KEYS: "bench:bench-key",
     };
     if (latency) { env.MOCK_LATENCY = latency; env.MOCK_JITTER = jitter; }
-    if (cacheTTL !== null) { env.CACHE_TTL = cacheTTL; }
+    if (cacheMultiplier !== null) { env.CACHE_TTL_MULTIPLIER = cacheMultiplier; }
     if (logLevel) { env.LOG_LEVEL = logLevel.toUpperCase(); }
 
     // Capture logs if enabled
@@ -213,7 +213,7 @@ bench *args:
     if (latency) console.log(`  Upstream:   ${latency} ± ${jitter}`);
     console.log(`  Not Found:  ${(notFoundRate * 100).toFixed(1)}%`);
     if (errorRate > 0) console.log(`  Errors:     ${(errorRate * 100).toFixed(1)}%`);
-    if (cacheTTL !== null) console.log(`  Cache TTL:  ${cacheTTL === "0" ? "disabled" : cacheTTL}`);
+    if (cacheMultiplier !== null) console.log(`  Cache:      ${cacheMultiplier === "0" ? "disabled" : cacheMultiplier + "x"}`);
     if (vegetaArgs.length > 0) console.log(`  Vegeta:     ${vegetaArgs.join(" ")}`);
     if (logLevel) console.log(`  Log Level:  ${logLevel}`);
     console.log("");

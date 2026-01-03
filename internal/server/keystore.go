@@ -59,7 +59,6 @@ func NewKeyStore(logger *slog.Logger) *KeyStore {
 	}
 }
 
-
 func (ks *KeyStore) Validate(key string) (KeyInfo, bool) {
 	ks.mu.RLock()
 	defer ks.mu.RUnlock()

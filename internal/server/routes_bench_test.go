@@ -13,7 +13,7 @@ import (
 )
 
 func newBenchmarkClient() *kalshi.Client {
-	transport := mock.NewTransport(mock.Config{})
+	transport := mock.NewTransport(mock.MockConfig{})
 
 	client, _ := kalshi.NewClient(
 		"http://mock",
@@ -114,4 +114,64 @@ func BenchmarkMarketEndpointParallel(b *testing.B) {
 			router.ServeHTTP(w, req)
 		}
 	})
+}
+
+func BenchmarkListMarketsEndpoint(b *testing.B) {
+	router := setupBenchmarkRouter(b)
+
+	req := httptest.NewRequest("GET", "/v1/markets?limit=10", nil)
+	req.Header.Set("Authorization", "Bearer bench-key")
+
+	for b.Loop() {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+	}
+}
+
+func BenchmarkSeriesByCategoryEndpoint(b *testing.B) {
+	router := setupBenchmarkRouter(b)
+
+	req := httptest.NewRequest("GET", "/v1/categories/Economics/series", nil)
+	req.Header.Set("Authorization", "Bearer bench-key")
+
+	for b.Loop() {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+	}
+}
+
+func BenchmarkEventOverviewEndpoint(b *testing.B) {
+	router := setupBenchmarkRouter(b)
+
+	req := httptest.NewRequest("GET", "/v1/events/KXBTC-25JAN03/overview", nil)
+	req.Header.Set("Authorization", "Bearer bench-key")
+
+	for b.Loop() {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+	}
+}
+
+func BenchmarkExchangeStatusEndpoint(b *testing.B) {
+	router := setupBenchmarkRouter(b)
+
+	req := httptest.NewRequest("GET", "/v1/exchange/status", nil)
+	req.Header.Set("Authorization", "Bearer bench-key")
+
+	for b.Loop() {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+	}
+}
+
+func BenchmarkCategoriesEndpoint(b *testing.B) {
+	router := setupBenchmarkRouter(b)
+
+	req := httptest.NewRequest("GET", "/v1/categories", nil)
+	req.Header.Set("Authorization", "Bearer bench-key")
+
+	for b.Loop() {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+	}
 }

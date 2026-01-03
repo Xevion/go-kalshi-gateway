@@ -3,22 +3,22 @@ package mock
 import (
 	"fmt"
 	"hash/fnv"
-	"math/rand"
+	"math/rand/v2"
 	"time"
 
 	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
 )
 
 var mockMarkets = map[string]*kalshi.Market{
-	"BTC-50K": {
-		Ticker:         "BTC-50K",
-		EventTicker:    "BTC-PRICE",
-		Title:          "Will Bitcoin exceed $50,000?",
-		Subtitle:       "Resolves Yes if BTC/USD > $50,000 at expiration",
+	"KXBTC-25JAN03-B98000": {
+		Ticker:         "KXBTC-25JAN03-B98000",
+		EventTicker:    "KXBTC-25JAN03",
+		Title:          "Will Bitcoin be above $98,000 on Jan 3?",
+		Subtitle:       "Resolves Yes if BTC/USD > $98,000",
 		OpenTime:       time.Now().Add(-24 * time.Hour),
 		CloseTime:      time.Now().Add(72 * time.Hour),
 		ExpirationTime: time.Now().Add(72 * time.Hour),
-		Status:         "open",
+		Status:         "active",
 		YesBid:         62,
 		YesAsk:         64,
 		NoBid:          36,
@@ -27,38 +27,18 @@ var mockMarkets = map[string]*kalshi.Market{
 		PreviousPrice:  61,
 		Volume:         45230,
 		Volume24h:      12500,
-		Liquidity:      89000,
+		Liquidity:      8900000,
 		OpenInterest:   34000,
 	},
-	"ETH-4K": {
-		Ticker:         "ETH-4K",
-		EventTicker:    "ETH-PRICE",
-		Title:          "Will Ethereum exceed $4,000?",
-		Subtitle:       "Resolves Yes if ETH/USD > $4,000 at expiration",
-		OpenTime:       time.Now().Add(-48 * time.Hour),
-		CloseTime:      time.Now().Add(48 * time.Hour),
-		ExpirationTime: time.Now().Add(48 * time.Hour),
-		Status:         "open",
-		YesBid:         45,
-		YesAsk:         47,
-		NoBid:          53,
-		NoAsk:          55,
-		LastPrice:      46,
-		PreviousPrice:  44,
-		Volume:         28900,
-		Volume24h:      8200,
-		Liquidity:      56000,
-		OpenInterest:   21000,
-	},
-	"RAIN-NYC": {
-		Ticker:         "RAIN-NYC",
-		EventTicker:    "WEATHER-NYC",
-		Title:          "Will it rain in NYC tomorrow?",
-		Subtitle:       "Resolves Yes if >0.1in precipitation recorded",
+	"KXINX-25JAN03-B21600": {
+		Ticker:         "KXINX-25JAN03-B21600",
+		EventTicker:    "KXINX-25JAN03",
+		Title:          "Will NASDAQ close above 21,600 on Jan 3?",
+		Subtitle:       "Based on closing price",
 		OpenTime:       time.Now().Add(-12 * time.Hour),
 		CloseTime:      time.Now().Add(24 * time.Hour),
 		ExpirationTime: time.Now().Add(24 * time.Hour),
-		Status:         "open",
+		Status:         "active",
 		YesBid:         71,
 		YesAsk:         73,
 		NoBid:          27,
@@ -67,7 +47,7 @@ var mockMarkets = map[string]*kalshi.Market{
 		PreviousPrice:  68,
 		Volume:         5400,
 		Volume24h:      3200,
-		Liquidity:      12000,
+		Liquidity:      1200000,
 		OpenInterest:   4500,
 	},
 }
@@ -80,7 +60,7 @@ var defaultMockMarket = &kalshi.Market{
 	OpenTime:       time.Now().Add(-24 * time.Hour),
 	CloseTime:      time.Now().Add(24 * time.Hour),
 	ExpirationTime: time.Now().Add(24 * time.Hour),
-	Status:         "open",
+	Status:         "active",
 	YesBid:         50,
 	YesAsk:         52,
 	NoBid:          48,
@@ -89,7 +69,7 @@ var defaultMockMarket = &kalshi.Market{
 	PreviousPrice:  50,
 	Volume:         1000,
 	Volume24h:      500,
-	Liquidity:      5000,
+	Liquidity:      500000,
 	OpenInterest:   2000,
 }
 
@@ -103,14 +83,14 @@ func GetFixtureMarket(ticker string) *kalshi.Market {
 	m := *base
 	m.Ticker = ticker // Use requested ticker even for fallback
 
-	jitter := rand.Intn(3) - 1 // -1, 0, or +1
+	jitter := rand.IntN(3) - 1 // -1, 0, or +1
 	m.YesBid += jitter
 	m.YesAsk += jitter
 	m.NoBid -= jitter
 	m.NoAsk -= jitter
 	m.LastPrice += jitter
-	m.Volume += rand.Intn(100)
-	m.Volume24h += rand.Intn(50)
+	m.Volume += rand.IntN(100)
+	m.Volume24h += rand.IntN(50)
 
 	return &m
 }
@@ -127,11 +107,11 @@ func GetFixtureOrderbook(ticker string) *kalshi.Orderbook {
 	for i := 0; i < 5; i++ {
 		yes[i] = kalshi.OrderbookLevel{
 			Price:    basePrice - i,
-			Quantity: 100 + rand.Intn(500),
+			Quantity: 100 + rand.IntN(500),
 		}
 		no[i] = kalshi.OrderbookLevel{
 			Price:    (100 - basePrice) - i,
-			Quantity: 100 + rand.Intn(500),
+			Quantity: 100 + rand.IntN(500),
 		}
 	}
 
@@ -157,7 +137,7 @@ func GetFixtureTrades(ticker string, limit int) []kalshi.Trade {
 			side = "no"
 		}
 
-		yesPrice := basePrice + rand.Intn(5) - 2
+		yesPrice := basePrice + rand.IntN(5) - 2
 		if yesPrice < 1 {
 			yesPrice = 1
 		}
@@ -168,7 +148,7 @@ func GetFixtureTrades(ticker string, limit int) []kalshi.Trade {
 		trades[i] = kalshi.Trade{
 			TradeID:   randomTradeID(),
 			Ticker:    ticker,
-			Count:     1 + rand.Intn(50),
+			Count:     1 + rand.IntN(50),
 			YesPrice:  yesPrice,
 			NoPrice:   100 - yesPrice,
 			TakerSide: side,
@@ -183,21 +163,19 @@ func randomTradeID() string {
 	const charset = "abcdef0123456789"
 	b := make([]byte, 16)
 	for i := range b {
-		b[i] = charset[rand.Intn(len(charset))]
+		b[i] = charset[rand.IntN(len(charset))]
 	}
 	return string(b)
 }
 
-// tickerHash returns a deterministic hash for a ticker string
 func tickerHash(ticker string) uint64 {
 	h := fnv.New64a()
 	h.Write([]byte(ticker))
 	return h.Sum64()
 }
 
-// seededRand returns a deterministic rand.Rand for a ticker
 func seededRand(ticker string) *rand.Rand {
-	return rand.New(rand.NewSource(int64(tickerHash(ticker))))
+	return rand.New(rand.NewPCG(tickerHash(ticker), 0))
 }
 
 func GenerateMockMarket(ticker string) *kalshi.Market {
@@ -219,16 +197,16 @@ func GenerateMockMarket(ticker string) *kalshi.Market {
 		OpenTime:       time.Now().Add(-24 * time.Hour),
 		CloseTime:      time.Now().Add(72 * time.Hour),
 		ExpirationTime: time.Now().Add(72 * time.Hour),
-		Status:         "open",
-		YesBid:         basePrice - 1 + r.Intn(3) - 1,
-		YesAsk:         basePrice + 1 + r.Intn(3) - 1,
-		NoBid:          (100 - basePrice) - 1 + r.Intn(3) - 1,
-		NoAsk:          (100 - basePrice) + 1 + r.Intn(3) - 1,
-		LastPrice:      basePrice + r.Intn(3) - 1,
-		PreviousPrice:  basePrice + r.Intn(5) - 2,
-		Volume:         volume + r.Intn(1000),
-		Volume24h:      volume/4 + r.Intn(500),
-		Liquidity:      liquidity,
+		Status:         "active",
+		YesBid:         basePrice - 1 + r.IntN(3) - 1,
+		YesAsk:         basePrice + 1 + r.IntN(3) - 1,
+		NoBid:          (100 - basePrice) - 1 + r.IntN(3) - 1,
+		NoAsk:          (100 - basePrice) + 1 + r.IntN(3) - 1,
+		LastPrice:      basePrice + r.IntN(3) - 1,
+		PreviousPrice:  basePrice + r.IntN(5) - 2,
+		Volume:         volume + r.IntN(1000),
+		Volume24h:      volume/4 + r.IntN(500),
+		Liquidity:      liquidity * 100,
 		OpenInterest:   int((hash>>16)%50000) + 1000,
 	}
 }
@@ -244,11 +222,11 @@ func GenerateMockOrderbook(ticker string) *kalshi.Orderbook {
 	for i := 0; i < 5; i++ {
 		yes[i] = kalshi.OrderbookLevel{
 			Price:    basePrice - i,
-			Quantity: 100 + r.Intn(500),
+			Quantity: 100 + r.IntN(500),
 		}
 		no[i] = kalshi.OrderbookLevel{
 			Price:    (100 - basePrice) - i,
-			Quantity: 100 + r.Intn(500),
+			Quantity: 100 + r.IntN(500),
 		}
 	}
 
@@ -272,7 +250,7 @@ func GenerateMockTrades(ticker string, limit int) []kalshi.Trade {
 			side = "no"
 		}
 
-		yesPrice := basePrice + r.Intn(5) - 2
+		yesPrice := basePrice + r.IntN(5) - 2
 		if yesPrice < 1 {
 			yesPrice = 1
 		}
@@ -286,7 +264,7 @@ func GenerateMockTrades(ticker string, limit int) []kalshi.Trade {
 		trades[i] = kalshi.Trade{
 			TradeID:   tradeID,
 			Ticker:    ticker,
-			Count:     1 + r.Intn(50),
+			Count:     1 + r.IntN(50),
 			YesPrice:  yesPrice,
 			NoPrice:   100 - yesPrice,
 			TakerSide: side,
@@ -295,4 +273,160 @@ func GenerateMockTrades(ticker string, limit int) []kalshi.Trade {
 	}
 
 	return trades
+}
+
+var mockSeries = map[string][]kalshi.Series{
+	"Economics": {
+		{Ticker: "KXCPI", Title: "Consumer Price Index", Category: "Economics", Frequency: "monthly", Tags: []string{"Inflation"}},
+		{Ticker: "KXJOBS", Title: "Jobs Report", Category: "Economics", Frequency: "monthly", Tags: []string{"Employment"}},
+	},
+	"Crypto": {
+		{Ticker: "KXBTC", Title: "Bitcoin Price", Category: "Crypto", Frequency: "daily", Tags: []string{"BTC"}},
+		{Ticker: "KXETH", Title: "Ethereum Price", Category: "Crypto", Frequency: "daily", Tags: []string{"ETH"}},
+	},
+	"Financials": {
+		{Ticker: "KXINX", Title: "NASDAQ Index", Category: "Financials", Frequency: "daily", Tags: []string{"Nasdaq"}},
+	},
+}
+
+var mockEvents = map[string]*kalshi.Event{
+	"KXBTC-25JAN03": {
+		EventTicker:       "KXBTC-25JAN03",
+		SeriesTicker:      "KXBTC",
+		Title:             "Bitcoin price on Jan 3, 2025",
+		SubTitle:          "Will Bitcoin reach various price targets?",
+		Category:          "Crypto",
+		MutuallyExclusive: false,
+		Markets: []kalshi.Market{
+			*mockMarkets["KXBTC-25JAN03-B98000"],
+		},
+	},
+	"KXINX-25JAN03": {
+		EventTicker:       "KXINX-25JAN03",
+		SeriesTicker:      "KXINX",
+		Title:             "NASDAQ closing price on Jan 3, 2025",
+		SubTitle:          "Will NASDAQ close above various levels?",
+		Category:          "Financials",
+		MutuallyExclusive: false,
+		Markets: []kalshi.Market{
+			*mockMarkets["KXINX-25JAN03-B21600"],
+		},
+	},
+}
+
+var mockCategories = kalshi.CategoriesTags{
+	"Crypto":     {"BTC", "ETH", "SOL"},
+	"Economics":  {"Inflation", "Employment", "Fed"},
+	"Financials": {"Nasdaq", "S&P", "Treasuries"},
+	"Politics":   {"Bills", "SCOTUS & courts"},
+	"Sports":     {"Football", "Basketball"},
+	"Health":     {"FDA Approval"},
+}
+
+func GetSeriesByCategory(category string) []kalshi.Series {
+	if category == "" {
+		// Return all series when no category specified
+		var all []kalshi.Series
+		for _, series := range mockSeries {
+			all = append(all, series...)
+		}
+		return all
+	}
+	if series, ok := mockSeries[category]; ok {
+		return series
+	}
+	return []kalshi.Series{}
+}
+
+func GetEvent(eventTicker string) *kalshi.Event {
+	if event, ok := mockEvents[eventTicker]; ok {
+		return event
+	}
+	return nil
+}
+
+func GetEventOverview(eventTicker string) *kalshi.EventOverview {
+	event := GetEvent(eventTicker)
+	if event == nil {
+		return nil
+	}
+
+	overview := &kalshi.EventOverview{
+		Event:        event,
+		MarketCount:  len(event.Markets),
+		StatusCounts: make(map[string]int),
+		FetchedAt:    time.Now(),
+	}
+
+	for _, m := range event.Markets {
+		overview.TotalVolume += m.Volume
+		overview.Volume24h += m.Volume24h
+		overview.TotalLiquidity += m.Liquidity
+		overview.TotalOpenInterest += m.OpenInterest
+		overview.StatusCounts[m.Status]++
+	}
+
+	return overview
+}
+
+func GetExchangeStatus() *kalshi.ExchangeStatus {
+	return &kalshi.ExchangeStatus{
+		ExchangeActive: true,
+		TradingActive:  true,
+		Schedule: &kalshi.Schedule{
+			StandardHours: []kalshi.StandardHours{
+				{
+					StartTime: time.Date(2024, 12, 1, 0, 0, 0, 0, time.UTC),
+					EndTime:   time.Date(2200, 12, 1, 0, 0, 0, 0, time.UTC),
+					Monday:    []kalshi.DayHours{{OpenTime: "00:00", CloseTime: "00:00"}},
+					Tuesday:   []kalshi.DayHours{{OpenTime: "00:00", CloseTime: "00:00"}},
+					Wednesday: []kalshi.DayHours{{OpenTime: "00:00", CloseTime: "00:00"}},
+					Thursday:  []kalshi.DayHours{{OpenTime: "00:00", CloseTime: "03:00"}, {OpenTime: "05:00", CloseTime: "00:00"}},
+					Friday:    []kalshi.DayHours{{OpenTime: "00:00", CloseTime: "00:00"}},
+					Saturday:  []kalshi.DayHours{{OpenTime: "00:00", CloseTime: "00:00"}},
+					Sunday:    []kalshi.DayHours{{OpenTime: "00:00", CloseTime: "00:00"}},
+				},
+			},
+			MaintenanceWindows: []kalshi.MaintenanceWindow{},
+		},
+		FetchedAt: time.Now(),
+	}
+}
+
+func GetMarkets(params kalshi.MarketListParams) []kalshi.Market {
+	var markets []kalshi.Market
+
+	for _, m := range mockMarkets {
+		if params.Status != "" && m.Status != params.Status {
+			continue
+		}
+		if params.EventTicker != "" && m.EventTicker != params.EventTicker {
+			continue
+		}
+		if params.SeriesTicker != "" {
+			// Check if the market belongs to this series
+			if event, ok := mockEvents[m.EventTicker]; ok {
+				if event.SeriesTicker != params.SeriesTicker {
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		markets = append(markets, *m)
+	}
+
+	limit := params.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if len(markets) > limit {
+		markets = markets[:limit]
+	}
+
+	return markets
+}
+
+func GetCategories() kalshi.CategoriesTags {
+	return mockCategories
 }
