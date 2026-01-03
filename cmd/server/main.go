@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"github.com/xevion/go-kalshi-gateway/internal"
 	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
 )
 
@@ -110,15 +110,12 @@ func main() {
 		"kalshi_url", kalshiURL,
 	)
 
-	kalshiClient := kalshi.NewClient(kalshiURL, 10*time.Second, logger)
-	defer kalshiClient.Close()
-
-	appCache, err := internal.NewCache(10000)
+	kalshiClient, err := kalshi.NewClient(kalshiURL, 10*time.Second, 10000, logger)
 	if err != nil {
-		logger.Error("failed to create cache", "error", err)
+		logger.Error("failed to create kalshi client", "error", err)
 		os.Exit(1)
 	}
-	defer appCache.Close()
+	defer kalshiClient.Close()
 
 	jsonError := func(w http.ResponseWriter, message string, status int) {
 		w.Header().Set("Content-Type", "application/json")
@@ -153,21 +150,9 @@ func main() {
 				return
 			}
 
-			cacheKey := "market:" + ticker
-			if cached, found := appCache.Get(cacheKey); found {
-				logger.Debug("cache hit", "ticker", ticker)
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("X-Cache", "HIT")
-				if err := json.NewEncoder(w).Encode(cached); err != nil {
-					logger.Error("failed to encode cached response", "error", err)
-				}
-				return
-			}
-
-			logger.Debug("cache miss", "ticker", ticker)
-			market, err := kalshiClient.GetMarket(r.Context(), ticker)
+			rich, err := kalshiClient.GetRichMarket(r.Context(), ticker)
 			if err != nil {
-				if err == kalshi.ErrNotFound {
+				if errors.Is(err, kalshi.ErrNotFound) {
 					jsonError(w, "market not found", http.StatusNotFound)
 					return
 				}
@@ -176,13 +161,8 @@ func main() {
 				return
 			}
 
-			appCache.Set(cacheKey, market, 30*time.Second)
-
 			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("X-Cache", "MISS")
-			if err := json.NewEncoder(w).Encode(market); err != nil {
-				logger.Error("failed to encode response", "error", err)
-			}
+			json.NewEncoder(w).Encode(rich)
 		})
 	})
 

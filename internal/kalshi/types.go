@@ -31,3 +31,35 @@ type Market struct {
 type marketResponse struct {
 	Market Market `json:"market"`
 }
+
+type OrderbookLevel struct {
+	Price    int `json:"price"`
+	Quantity int `json:"quantity"`
+}
+
+type Orderbook struct {
+	Yes []OrderbookLevel `json:"yes"`
+	No  []OrderbookLevel `json:"no"`
+}
+
+type orderbookResponse struct {
+	Orderbook Orderbook `json:"orderbook"`
+}
+
+type Trade struct {
+	TradeID   string    `json:"trade_id"`
+	Ticker    string    `json:"ticker"`
+	Count     int       `json:"count"`
+	YesPrice  int       `json:"yes_price"`
+	NoPrice   int       `json:"no_price"`
+	TakerSide string    `json:"taker_side"`
+	CreatedAt time.Time `json:"created_time"`
+}
+
+// RichMarket combines market data with orderbook and recent trades
+type RichMarket struct {
+	Market       *Market    `json:"market"`
+	Orderbook    *Orderbook `json:"orderbook,omitempty"`
+	RecentTrades []Trade    `json:"recent_trades,omitempty"`
+	FetchedAt    time.Time  `json:"fetched_at"`
+}
