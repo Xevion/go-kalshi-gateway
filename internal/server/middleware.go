@@ -19,22 +19,22 @@ func loggingMiddleware(logger *slog.Logger) func(next http.Handler) http.Handler
 			duration := time.Since(start)
 			status := ww.Status()
 
-			if status >= 200 && status < 400 {
-				logger.Debug("request",
-					"method", r.Method,
-					"path", r.URL.Path,
-					"status", status,
-					"duration", duration,
-					"ip", r.RemoteAddr,
-				)
+			attrs := []any{
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", status,
+				"duration", duration,
+				"ip", r.RemoteAddr,
+			}
+
+			if keyInfo, ok := GetKeyInfo(r.Context()); ok {
+				attrs = append(attrs, "key_id", keyInfo.ID, "key_name", keyInfo.Name)
+			}
+
+			if status < 400 {
+				logger.Debug("request", attrs...)
 			} else {
-				logger.Warn("request",
-					"method", r.Method,
-					"path", r.URL.Path,
-					"status", status,
-					"duration", duration,
-					"ip", r.RemoteAddr,
-				)
+				logger.Warn("request", attrs...)
 			}
 		})
 	}

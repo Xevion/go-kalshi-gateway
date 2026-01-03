@@ -1,7 +1,7 @@
 package server
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -11,13 +11,12 @@ import (
 	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
 )
 
-func setupRoutes(logger *slog.Logger, keyStore *KeyStore, kalshiClient kalshi.MarketFetcher) *chi.Mux {
-	jsonError := func(w http.ResponseWriter, message string, status int) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		json.NewEncoder(w).Encode(map[string]string{"error": message})
-	}
+// MarketFetcher defines the interface for fetching market data.
+type MarketFetcher interface {
+	GetRichMarket(ctx context.Context, ticker string) (*kalshi.RichMarket, error)
+}
 
+func setupRoutes(logger *slog.Logger, keyStore *KeyStore, kalshiClient MarketFetcher) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
@@ -25,16 +24,15 @@ func setupRoutes(logger *slog.Logger, keyStore *KeyStore, kalshiClient kalshi.Ma
 	r.Use(loggingMiddleware(logger))
 
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		jsonError(w, "route not found", http.StatusNotFound)
+		JSONError(w, logger, "route not found", http.StatusNotFound)
 	})
 
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-		jsonError(w, "method not allowed", http.StatusMethodNotAllowed)
+		JSONError(w, logger, "method not allowed", http.StatusMethodNotAllowed)
 	})
 
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		JSONOk(w, logger, map[string]string{"status": "ok"})
 	})
 
 	r.Group(func(r chi.Router) {
@@ -44,23 +42,22 @@ func setupRoutes(logger *slog.Logger, keyStore *KeyStore, kalshiClient kalshi.Ma
 			r.Get("/markets/{ticker}", func(w http.ResponseWriter, r *http.Request) {
 				ticker := chi.URLParam(r, "ticker")
 				if ticker == "" {
-					jsonError(w, "ticker required", http.StatusBadRequest)
+					JSONError(w, logger, "ticker required", http.StatusBadRequest)
 					return
 				}
 
 				rich, err := kalshiClient.GetRichMarket(r.Context(), ticker)
 				if err != nil {
 					if errors.Is(err, kalshi.ErrNotFound) {
-						jsonError(w, "market not found", http.StatusNotFound)
+						JSONError(w, logger, "market not found", http.StatusNotFound)
 						return
 					}
 					logger.Error("failed to fetch market", "ticker", ticker, "error", err)
-					jsonError(w, "internal server error", http.StatusInternalServerError)
+					JSONError(w, logger, "internal server error", http.StatusInternalServerError)
 					return
 				}
 
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(rich)
+				JSONOk(w, logger, rich)
 			})
 		})
 	})

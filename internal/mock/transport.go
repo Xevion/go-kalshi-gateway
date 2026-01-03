@@ -1,4 +1,4 @@
-package kalshi
+package mock
 
 import (
 	"bytes"
@@ -9,44 +9,46 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
 )
 
-// MockConfig configures mock transport behavior
-type MockConfig struct {
-	Latency      time.Duration // Base latency added to each request
-	Jitter       time.Duration // Random ± jitter added to latency
-	ErrorRate    float64       // 0.0-1.0, probability of returning 500
-	NotFoundRate float64       // 0.0-1.0, probability of returning 404
+// Config configures mock transport behavior.
+// All fields are optional pointers - nil means use default (typically zero/disabled).
+type Config struct {
+	Latency      *time.Duration // Base latency added to each request (nil = 0)
+	Jitter       *time.Duration // Random ± jitter added to latency (nil = 0)
+	ErrorRate    *float64       // 0.0-1.0, probability of returning 500 (nil = 0)
+	NotFoundRate *float64       // 0.0-1.0, probability of returning 404 (nil = 0)
 }
 
-// DefaultMockConfig returns sensible defaults for benchmarking
-func DefaultMockConfig() MockConfig {
-	return MockConfig{
-		Latency:      0,
-		Jitter:       0,
-		ErrorRate:    0.01, // 1% errors
-		NotFoundRate: 0,
-	}
+// Transport implements http.RoundTripper for in-process mocking
+type Transport struct {
+	config Config
 }
 
-// MockTransport implements http.RoundTripper for in-process mocking
-type MockTransport struct {
-	config MockConfig
-}
-
-// NewMockTransport creates a transport that serves mock Kalshi API responses
-func NewMockTransport(cfg MockConfig) *MockTransport {
-	return &MockTransport{config: cfg}
+// NewTransport creates a transport that serves mock Kalshi API responses
+func NewTransport(cfg Config) *Transport {
+	return &Transport{config: cfg}
 }
 
 // RoundTrip implements http.RoundTripper
-func (t *MockTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Simulate latency
-	if t.config.Latency > 0 || t.config.Jitter > 0 {
-		delay := t.config.Latency
-		if t.config.Jitter > 0 {
-			jitter := time.Duration(rand.Int63n(int64(t.config.Jitter)*2)) - t.config.Jitter
-			delay += jitter
+	latency := time.Duration(0)
+	if t.config.Latency != nil {
+		latency = *t.config.Latency
+	}
+	jitter := time.Duration(0)
+	if t.config.Jitter != nil {
+		jitter = *t.config.Jitter
+	}
+
+	if latency > 0 || jitter > 0 {
+		delay := latency
+		if jitter > 0 {
+			jitterAmount := time.Duration(rand.Int63n(int64(jitter)*2)) - jitter
+			delay += jitterAmount
 		}
 		if delay > 0 {
 			time.Sleep(delay)
@@ -54,11 +56,11 @@ func (t *MockTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	// Simulate errors
-	if t.config.ErrorRate > 0 && rand.Float64() < t.config.ErrorRate {
+	if t.config.ErrorRate != nil && *t.config.ErrorRate > 0 && rand.Float64() < *t.config.ErrorRate {
 		return t.errorResponse(http.StatusInternalServerError, "simulated server error"), nil
 	}
 
-	if t.config.NotFoundRate > 0 && rand.Float64() < t.config.NotFoundRate {
+	if t.config.NotFoundRate != nil && *t.config.NotFoundRate > 0 && rand.Float64() < *t.config.NotFoundRate {
 		return t.errorResponse(http.StatusNotFound, "simulated not found"), nil
 	}
 
@@ -66,7 +68,7 @@ func (t *MockTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.handleRequest(req), nil
 }
 
-func (t *MockTransport) handleRequest(req *http.Request) *http.Response {
+func (t *Transport) handleRequest(req *http.Request) *http.Response {
 	path := req.URL.Path
 
 	// Find the /markets/ portion of the path (handles baseURL prefixes)
@@ -107,52 +109,57 @@ func (t *MockTransport) handleRequest(req *http.Request) *http.Response {
 	return t.errorResponse(http.StatusNotFound, "route not found")
 }
 
-func (t *MockTransport) handleGetMarket(ticker string) *http.Response {
-	// INVALID-* tickers return 404
+func (t *Transport) handleGetMarket(ticker string) *http.Response {
 	if strings.HasPrefix(ticker, "INVALID-") {
 		return t.errorResponse(http.StatusNotFound, "market not found")
 	}
-	// MOCK-* tickers use generated data, others use fixtures
-	var market *Market
+	var market *kalshi.Market
 	if strings.HasPrefix(ticker, "MOCK-") {
 		market = GenerateMockMarket(ticker)
 	} else {
-		market = GetMockMarket(ticker)
+		market = GetFixtureMarket(ticker)
 	}
 	body := map[string]any{"market": market}
 	return t.jsonResponse(http.StatusOK, body)
 }
 
-func (t *MockTransport) handleGetOrderbook(ticker string) *http.Response {
+func (t *Transport) handleGetOrderbook(ticker string) *http.Response {
 	if strings.HasPrefix(ticker, "INVALID-") {
 		return t.errorResponse(http.StatusNotFound, "market not found")
 	}
-	var orderbook *Orderbook
+	var orderbook *kalshi.Orderbook
 	if strings.HasPrefix(ticker, "MOCK-") {
 		orderbook = GenerateMockOrderbook(ticker)
 	} else {
-		orderbook = GetMockOrderbook(ticker)
+		orderbook = GetFixtureOrderbook(ticker)
 	}
 	body := map[string]any{"orderbook": orderbook}
 	return t.jsonResponse(http.StatusOK, body)
 }
 
-func (t *MockTransport) handleGetTrades(ticker string, limit int) *http.Response {
+func (t *Transport) handleGetTrades(ticker string, limit int) *http.Response {
 	if strings.HasPrefix(ticker, "INVALID-") {
 		return t.errorResponse(http.StatusNotFound, "market not found")
 	}
-	var trades []Trade
+	var trades []kalshi.Trade
 	if strings.HasPrefix(ticker, "MOCK-") {
 		trades = GenerateMockTrades(ticker, limit)
 	} else {
-		trades = GetMockTrades(ticker, limit)
+		trades = GetFixtureTrades(ticker, limit)
 	}
 	body := map[string]any{"trades": trades}
 	return t.jsonResponse(http.StatusOK, body)
 }
 
-func (t *MockTransport) jsonResponse(status int, body any) *http.Response {
-	data, _ := json.Marshal(body)
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func (t *Transport) jsonResponse(status int, body any) *http.Response {
+	data := must(json.Marshal(body))
 	return &http.Response{
 		StatusCode:    status,
 		Status:        http.StatusText(status),
@@ -165,7 +172,7 @@ func (t *MockTransport) jsonResponse(status int, body any) *http.Response {
 	}
 }
 
-func (t *MockTransport) errorResponse(status int, message string) *http.Response {
+func (t *Transport) errorResponse(status int, message string) *http.Response {
 	body := map[string]string{"error": message}
 	return t.jsonResponse(status, body)
 }

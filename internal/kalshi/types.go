@@ -1,11 +1,8 @@
 package kalshi
 
 import (
-	"errors"
 	"time"
 )
-
-var ErrNotFound = errors.New("not found")
 
 type Market struct {
 	Ticker         string    `json:"ticker"`

@@ -2,6 +2,7 @@ package kalshi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,18 +13,30 @@ import (
 	"resty.dev/v3"
 )
 
-// MarketFetcher defines the interface for fetching market data.
-// Used by handlers to allow mocking in tests/benchmarks.
-type MarketFetcher interface {
-	GetRichMarket(ctx context.Context, ticker string) (*RichMarket, error)
+// ErrNotFound is returned when a market does not exist.
+var ErrNotFound = errors.New("not found")
+
+// APIError represents a Kalshi API operation failure.
+type APIError struct {
+	Op     string // Operation name: "GetMarket", "GetOrderbook", "GetTrades"
+	Ticker string
+	Err    error
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("%s %s: %v", e.Op, e.Ticker, e.Err)
+}
+
+func (e *APIError) Unwrap() error {
+	return e.Err
 }
 
 type Client struct {
-	http     *resty.Client
-	cache    *ristretto.Cache[string, any]
-	sfGroup  singleflight.Group // coalesces concurrent requests for same key
-	logger   *slog.Logger
-	cacheTTL time.Duration // 0 disables caching
+	httpClient   *resty.Client
+	cache        *ristretto.Cache[string, any]
+	singleFlight singleflight.Group
+	logger       *slog.Logger
+	cacheTTL     time.Duration
 }
 
 // ClientOption configures the Client
@@ -31,24 +44,27 @@ type ClientOption func(*clientOptions)
 
 type clientOptions struct {
 	transport http.RoundTripper
-	cacheTTL  *time.Duration // nil = use default, 0 disables caching
+	cacheTTL  *time.Duration
 }
 
-// WithTransport sets a custom HTTP transport (useful for mocking)
+// WithTransport sets a custom HTTP transport
 func WithTransport(rt http.RoundTripper) ClientOption {
 	return func(o *clientOptions) {
 		o.transport = rt
 	}
 }
 
-// WithCacheTTL sets a custom cache TTL. Use 0 to disable caching, nil for default.
+// WithCacheTTL sets cache TTL. Use 0 to disable caching, nil for default.
 func WithCacheTTL(ttl *time.Duration) ClientOption {
 	return func(o *clientOptions) {
 		o.cacheTTL = ttl
 	}
 }
 
-const defaultCacheTTL = 10 * time.Second
+const (
+	defaultCacheTTL   = 10 * time.Second
+	defaultTradeLimit = 20
+)
 
 func NewClient(baseURL string, timeout time.Duration, cacheSize int64, logger *slog.Logger, opts ...ClientOption) (*Client, error) {
 	options := &clientOptions{}
@@ -73,23 +89,22 @@ func NewClient(baseURL string, timeout time.Duration, cacheSize int64, logger *s
 		httpClient.SetTransport(options.transport)
 	}
 
-	// Resolve cache TTL: nil = default, 0 disables, positive is custom
 	cacheTTL := defaultCacheTTL
 	if options.cacheTTL != nil {
 		cacheTTL = *options.cacheTTL
 	}
 
 	return &Client{
-		http:     httpClient,
-		cache:    cache,
-		logger:   logger,
-		cacheTTL: cacheTTL,
+		httpClient: httpClient,
+		cache:      cache,
+		logger:     logger,
+		cacheTTL:   cacheTTL,
 	}, nil
 }
 
 func (c *Client) Close() error {
 	c.cache.Close()
-	return c.http.Close()
+	return c.httpClient.Close()
 }
 
 func (c *Client) getCached(key string) (any, bool) {
@@ -100,27 +115,32 @@ func (c *Client) setCache(key string, value any, ttl time.Duration) {
 	c.cache.SetWithTTL(key, value, 1, ttl)
 }
 
+func (c *Client) handleAPIResponse(resp *resty.Response, op, ticker string, err error) error {
+	if err != nil {
+		return &APIError{Op: op, Ticker: ticker, Err: err}
+	}
+	if resp.StatusCode() == 404 {
+		return ErrNotFound
+	}
+	if resp.IsError() {
+		return &APIError{Op: op, Ticker: ticker, Err: fmt.Errorf("API error: %d", resp.StatusCode())}
+	}
+	return nil
+}
+
 func (c *Client) GetMarket(ctx context.Context, ticker string) (*Market, error) {
 	var result struct {
 		Market Market `json:"market"`
 	}
 
-	resp, err := c.http.R().
+	resp, err := c.httpClient.R().
 		SetContext(ctx).
 		SetResult(&result).
 		SetPathParam("ticker", ticker).
 		Get("/markets/{ticker}")
 
-	if err != nil {
-		return nil, fmt.Errorf("fetch market: %w", err)
-	}
-
-	if resp.StatusCode() == 404 {
-		return nil, ErrNotFound
-	}
-
-	if resp.IsError() {
-		return nil, fmt.Errorf("kalshi API error: %d", resp.StatusCode())
+	if err := c.handleAPIResponse(resp, "GetMarket", ticker, err); err != nil {
+		return nil, err
 	}
 
 	return &result.Market, nil
@@ -131,22 +151,14 @@ func (c *Client) GetOrderbook(ctx context.Context, ticker string) (*Orderbook, e
 		Orderbook Orderbook `json:"orderbook"`
 	}
 
-	resp, err := c.http.R().
+	resp, err := c.httpClient.R().
 		SetContext(ctx).
 		SetResult(&result).
 		SetPathParam("ticker", ticker).
 		Get("/markets/{ticker}/orderbook")
 
-	if err != nil {
-		return nil, fmt.Errorf("fetch orderbook: %w", err)
-	}
-
-	if resp.StatusCode() == 404 {
-		return nil, ErrNotFound
-	}
-
-	if resp.IsError() {
-		return nil, fmt.Errorf("kalshi API error: %d", resp.StatusCode())
+	if err := c.handleAPIResponse(resp, "GetOrderbook", ticker, err); err != nil {
+		return nil, err
 	}
 
 	return &result.Orderbook, nil
@@ -158,7 +170,7 @@ func (c *Client) GetTrades(ctx context.Context, ticker string, limit int) ([]Tra
 		Cursor string  `json:"cursor,omitempty"`
 	}
 
-	req := c.http.R().
+	req := c.httpClient.R().
 		SetContext(ctx).
 		SetResult(&result).
 		SetPathParam("ticker", ticker)
@@ -168,16 +180,8 @@ func (c *Client) GetTrades(ctx context.Context, ticker string, limit int) ([]Tra
 	}
 
 	resp, err := req.Get("/markets/{ticker}/trades")
-	if err != nil {
-		return nil, fmt.Errorf("fetch trades: %w", err)
-	}
-
-	if resp.StatusCode() == 404 {
-		return nil, ErrNotFound
-	}
-
-	if resp.IsError() {
-		return nil, fmt.Errorf("kalshi API error: %d", resp.StatusCode())
+	if err := c.handleAPIResponse(resp, "GetTrades", ticker, err); err != nil {
+		return nil, err
 	}
 
 	return result.Trades, nil
@@ -186,7 +190,6 @@ func (c *Client) GetTrades(ctx context.Context, ticker string, limit int) ([]Tra
 func (c *Client) GetRichMarket(ctx context.Context, ticker string) (*RichMarket, error) {
 	cacheKey := "rich:" + ticker
 
-	// Fast path: check cache first
 	if c.cacheTTL > 0 {
 		if cached, found := c.getCached(cacheKey); found {
 			if rich, ok := cached.(*RichMarket); ok {
@@ -196,9 +199,7 @@ func (c *Client) GetRichMarket(ctx context.Context, ticker string) (*RichMarket,
 		}
 	}
 
-	// Coalesce concurrent requests for the same ticker
-	result, err, _ := c.sfGroup.Do(cacheKey, func() (any, error) {
-		// Double-check cache (another request may have just populated it)
+	result, err, _ := c.singleFlight.Do(cacheKey, func() (any, error) {
 		if c.cacheTTL > 0 {
 			if cached, found := c.getCached(cacheKey); found {
 				if rich, ok := cached.(*RichMarket); ok {
@@ -218,7 +219,6 @@ func (c *Client) GetRichMarket(ctx context.Context, ticker string) (*RichMarket,
 	return result.(*RichMarket), nil
 }
 
-// fetchRichMarket performs the actual fetch and caching. Called within singleflight.
 func (c *Client) fetchRichMarket(ctx context.Context, ticker, cacheKey string) (*RichMarket, error) {
 	type result[T any] struct {
 		data T
@@ -240,7 +240,7 @@ func (c *Client) fetchRichMarket(ctx context.Context, ticker, cacheKey string) (
 	}()
 
 	go func() {
-		t, err := c.GetTrades(ctx, ticker, 20)
+		t, err := c.GetTrades(ctx, ticker, defaultTradeLimit)
 		tradesCh <- result[[]Trade]{t, err}
 	}()
 
@@ -249,7 +249,7 @@ func (c *Client) fetchRichMarket(ctx context.Context, ticker, cacheKey string) (
 	tradesRes := <-tradesCh
 
 	if marketRes.err != nil {
-		return nil, fmt.Errorf("fetch market: %w", marketRes.err)
+		return nil, marketRes.err
 	}
 
 	rich := &RichMarket{

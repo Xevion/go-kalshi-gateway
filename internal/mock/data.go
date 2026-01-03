@@ -1,14 +1,15 @@
-package kalshi
+package mock
 
 import (
 	"fmt"
 	"hash/fnv"
 	"math/rand"
 	"time"
+
+	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
 )
 
-// Mock market fixtures with realistic data
-var mockMarkets = map[string]*Market{
+var mockMarkets = map[string]*kalshi.Market{
 	"BTC-50K": {
 		Ticker:         "BTC-50K",
 		EventTicker:    "BTC-PRICE",
@@ -71,8 +72,7 @@ var mockMarkets = map[string]*Market{
 	},
 }
 
-// defaultMockMarket is used for unknown tickers
-var defaultMockMarket = &Market{
+var defaultMockMarket = &kalshi.Market{
 	Ticker:         "UNKNOWN",
 	EventTicker:    "UNKNOWN-EVENT",
 	Title:          "Unknown Market",
@@ -93,8 +93,7 @@ var defaultMockMarket = &Market{
 	OpenInterest:   2000,
 }
 
-// GetMockMarket returns a market fixture with slight price jitter
-func GetMockMarket(ticker string) *Market {
+func GetFixtureMarket(ticker string) *kalshi.Market {
 	base, ok := mockMarkets[ticker]
 	if !ok {
 		base = defaultMockMarket
@@ -116,33 +115,30 @@ func GetMockMarket(ticker string) *Market {
 	return &m
 }
 
-// GetMockOrderbook generates a realistic orderbook
-func GetMockOrderbook(ticker string) *Orderbook {
+func GetFixtureOrderbook(ticker string) *kalshi.Orderbook {
 	basePrice := 50
 	if m, ok := mockMarkets[ticker]; ok {
 		basePrice = m.YesBid
 	}
 
-	// Generate 5 levels on each side
-	yes := make([]OrderbookLevel, 5)
-	no := make([]OrderbookLevel, 5)
+	yes := make([]kalshi.OrderbookLevel, 5)
+	no := make([]kalshi.OrderbookLevel, 5)
 
 	for i := 0; i < 5; i++ {
-		yes[i] = OrderbookLevel{
+		yes[i] = kalshi.OrderbookLevel{
 			Price:    basePrice - i,
 			Quantity: 100 + rand.Intn(500),
 		}
-		no[i] = OrderbookLevel{
+		no[i] = kalshi.OrderbookLevel{
 			Price:    (100 - basePrice) - i,
 			Quantity: 100 + rand.Intn(500),
 		}
 	}
 
-	return &Orderbook{Yes: yes, No: no}
+	return &kalshi.Orderbook{Yes: yes, No: no}
 }
 
-// GetMockTrades generates recent trades
-func GetMockTrades(ticker string, limit int) []Trade {
+func GetFixtureTrades(ticker string, limit int) []kalshi.Trade {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -152,7 +148,7 @@ func GetMockTrades(ticker string, limit int) []Trade {
 		basePrice = m.LastPrice
 	}
 
-	trades := make([]Trade, limit)
+	trades := make([]kalshi.Trade, limit)
 	now := time.Now()
 
 	for i := 0; i < limit; i++ {
@@ -169,7 +165,7 @@ func GetMockTrades(ticker string, limit int) []Trade {
 			yesPrice = 99
 		}
 
-		trades[i] = Trade{
+		trades[i] = kalshi.Trade{
 			TradeID:   randomTradeID(),
 			Ticker:    ticker,
 			Count:     1 + rand.Intn(50),
@@ -204,8 +200,7 @@ func seededRand(ticker string) *rand.Rand {
 	return rand.New(rand.NewSource(int64(tickerHash(ticker))))
 }
 
-// GenerateMockMarket creates deterministic market data based on ticker hash
-func GenerateMockMarket(ticker string) *Market {
+func GenerateMockMarket(ticker string) *kalshi.Market {
 	r := seededRand(ticker)
 	hash := tickerHash(ticker)
 
@@ -216,7 +211,7 @@ func GenerateMockMarket(ticker string) *Market {
 	volume := int(hash%100000) + 1000
 	liquidity := int((hash>>8)%200000) + 5000
 
-	return &Market{
+	return &kalshi.Market{
 		Ticker:         ticker,
 		EventTicker:    fmt.Sprintf("EVENT-%s", ticker),
 		Title:          fmt.Sprintf("Mock Market %s", ticker),
@@ -238,31 +233,29 @@ func GenerateMockMarket(ticker string) *Market {
 	}
 }
 
-// GenerateMockOrderbook creates deterministic orderbook based on ticker hash
-func GenerateMockOrderbook(ticker string) *Orderbook {
+func GenerateMockOrderbook(ticker string) *kalshi.Orderbook {
 	r := seededRand(ticker)
 	hash := tickerHash(ticker)
 	basePrice := int(hash%61) + 20
 
-	yes := make([]OrderbookLevel, 5)
-	no := make([]OrderbookLevel, 5)
+	yes := make([]kalshi.OrderbookLevel, 5)
+	no := make([]kalshi.OrderbookLevel, 5)
 
 	for i := 0; i < 5; i++ {
-		yes[i] = OrderbookLevel{
+		yes[i] = kalshi.OrderbookLevel{
 			Price:    basePrice - i,
 			Quantity: 100 + r.Intn(500),
 		}
-		no[i] = OrderbookLevel{
+		no[i] = kalshi.OrderbookLevel{
 			Price:    (100 - basePrice) - i,
 			Quantity: 100 + r.Intn(500),
 		}
 	}
 
-	return &Orderbook{Yes: yes, No: no}
+	return &kalshi.Orderbook{Yes: yes, No: no}
 }
 
-// GenerateMockTrades creates deterministic trades based on ticker hash
-func GenerateMockTrades(ticker string, limit int) []Trade {
+func GenerateMockTrades(ticker string, limit int) []kalshi.Trade {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -272,7 +265,7 @@ func GenerateMockTrades(ticker string, limit int) []Trade {
 	basePrice := int(hash%61) + 20
 	now := time.Now()
 
-	trades := make([]Trade, limit)
+	trades := make([]kalshi.Trade, limit)
 	for i := 0; i < limit; i++ {
 		side := "yes"
 		if r.Float64() > 0.5 {
@@ -290,7 +283,7 @@ func GenerateMockTrades(ticker string, limit int) []Trade {
 		// Deterministic trade ID from ticker + index
 		tradeID := fmt.Sprintf("%016x", tickerHash(fmt.Sprintf("%s-%d", ticker, i)))
 
-		trades[i] = Trade{
+		trades[i] = kalshi.Trade{
 			TradeID:   tradeID,
 			Ticker:    ticker,
 			Count:     1 + r.Intn(50),

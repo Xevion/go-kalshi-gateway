@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -10,6 +11,18 @@ import (
 
 	"github.com/lmittmann/tint"
 	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
+	"github.com/xevion/go-kalshi-gateway/internal/mock"
+)
+
+const (
+	defaultPort        = "8080"
+	defaultHost        = "0.0.0.0"
+	defaultDevHost     = "localhost"
+	defaultKalshiURL   = "https://api.elections.kalshi.com/trade-api/v2"
+	defaultDevKey      = "dev-key"
+	defaultHTTPTimeout = 10 * time.Second
+	defaultCacheSize   = 10000
+	defaultEnv         = "production"
 )
 
 type Config struct {
@@ -20,48 +33,50 @@ type Config struct {
 
 	// Mock mode configuration
 	MockMode      bool
-	MockLatency   time.Duration
-	MockJitter    time.Duration
-	MockErrorRate float64
+	MockLatency   *time.Duration
+	MockJitter    *time.Duration
+	MockErrorRate *float64
 
 	// Cache configuration (nil = use default, 0 disables)
 	CacheTTL *time.Duration
 }
 
-func NewConfig() *Config {
+func NewConfig() (*Config, error) {
 	logger := setupLogger()
 
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8080"
+		port = defaultPort
 	}
 
 	host := os.Getenv("HOST")
 	if host == "" {
 		env := os.Getenv("ENV")
 		if env == "development" {
-			host = "localhost"
+			host = defaultDevHost
 		} else {
-			host = "0.0.0.0"
+			host = defaultHost
 		}
 	}
 
 	kalshiURL := os.Getenv("KALSHI_BASE_URL")
 	if kalshiURL == "" {
-		kalshiURL = "https://api.elections.kalshi.com/trade-api/v2"
+		kalshiURL = defaultKalshiURL
 	}
 
-	// Mock mode configuration
 	mockMode := os.Getenv("MOCK_MODE") == "true"
-	mockLatency := parseDuration(os.Getenv("MOCK_LATENCY"), 0)
-	mockJitter := parseDuration(os.Getenv("MOCK_JITTER"), 0)
-	mockErrorRate := parseFloat(os.Getenv("MOCK_ERROR_RATE"), 0.01)
+	mockLatency := parseDurationPtr(os.Getenv("MOCK_LATENCY"))
+	mockJitter := parseDurationPtr(os.Getenv("MOCK_JITTER"))
+	mockErrorRate := parseFloatPtr(os.Getenv("MOCK_ERROR_RATE"))
 
-	// Cache configuration (unset = default 10s, "0" disables)
-	var cacheTTL *time.Duration
-	if ttlStr := os.Getenv("CACHE_TTL"); ttlStr != "" {
-		ttl := parseDuration(ttlStr, 0)
-		cacheTTL = &ttl
+	cacheTTL := parseDurationPtr(os.Getenv("CACHE_TTL"))
+
+	if err := validatePort(port); err != nil {
+		return nil, fmt.Errorf("invalid port: %w", err)
+	}
+
+	if err := validateCacheTTL(cacheTTL); err != nil {
+		return nil, fmt.Errorf("invalid cache TTL: %w", err)
 	}
 
 	logger.Debug("configuration",
@@ -82,29 +97,47 @@ func NewConfig() *Config {
 		MockJitter:    mockJitter,
 		MockErrorRate: mockErrorRate,
 		CacheTTL:      cacheTTL,
-	}
+	}, nil
 }
 
-func parseDuration(s string, defaultVal time.Duration) time.Duration {
+func parseDurationPtr(s string) *time.Duration {
 	if s == "" {
-		return defaultVal
+		return nil
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil {
-		return defaultVal
+		return nil
 	}
-	return d
+	return &d
 }
 
-func parseFloat(s string, defaultVal float64) float64 {
+func parseFloatPtr(s string) *float64 {
 	if s == "" {
-		return defaultVal
+		return nil
 	}
 	f, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		return defaultVal
+		return nil
 	}
-	return f
+	return &f
+}
+
+func validatePort(port string) error {
+	p, err := strconv.Atoi(port)
+	if err != nil {
+		return fmt.Errorf("port must be numeric: %w", err)
+	}
+	if p < 1 || p > 65535 {
+		return fmt.Errorf("port must be between 1 and 65535, got %d", p)
+	}
+	return nil
+}
+
+func validateCacheTTL(ttl *time.Duration) error {
+	if ttl != nil && *ttl < 0 {
+		return fmt.Errorf("cache TTL cannot be negative: %v", *ttl)
+	}
+	return nil
 }
 
 func Run(cfg *Config) error {
@@ -116,7 +149,7 @@ func Run(cfg *Config) error {
 			"jitter", cfg.MockJitter,
 			"error_rate", cfg.MockErrorRate,
 		)
-		transport := kalshi.NewMockTransport(kalshi.MockConfig{
+		transport := mock.NewTransport(mock.Config{
 			Latency:   cfg.MockLatency,
 			Jitter:    cfg.MockJitter,
 			ErrorRate: cfg.MockErrorRate,
@@ -129,7 +162,7 @@ func Run(cfg *Config) error {
 		opts = append(opts, kalshi.WithCacheTTL(cfg.CacheTTL))
 	}
 
-	kalshiClient, err := kalshi.NewClient(cfg.KalshiURL, 10*time.Second, 10000, cfg.Logger, opts...)
+	kalshiClient, err := kalshi.NewClient(cfg.KalshiURL, defaultHTTPTimeout, defaultCacheSize, cfg.Logger, opts...)
 	if err != nil {
 		cfg.Logger.Error("failed to create kalshi client", "error", err)
 		return err
@@ -154,7 +187,7 @@ func Run(cfg *Config) error {
 func setupLogger() *slog.Logger {
 	env := os.Getenv("ENV")
 	if env == "" {
-		env = "production"
+		env = defaultEnv
 	}
 
 	level := slog.LevelInfo
