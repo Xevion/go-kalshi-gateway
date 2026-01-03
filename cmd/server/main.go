@@ -5,9 +5,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
 )
 
 func main() {
@@ -17,6 +19,14 @@ func main() {
 	if port == "" {
 		port = "8080"
 	}
+
+	kalshiURL := os.Getenv("KALSHI_BASE_URL")
+	if kalshiURL == "" {
+		kalshiURL = "https://api.elections.kalshi.com/trade-api/v2"
+	}
+
+	kalshiClient := kalshi.NewClient(kalshiURL, 10*time.Second)
+	defer kalshiClient.Close()
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)

@@ -1,8 +1,8 @@
 default:
     @just --list
 
-run:
+dev:
     go run cmd/server/main.go
 
-build:
-    go build -o bin/server cmd/server/main.go
+check:
+    go vet ./...
