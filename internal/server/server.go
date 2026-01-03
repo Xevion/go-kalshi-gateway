@@ -23,6 +23,8 @@ const (
 	defaultHTTPTimeout = 10 * time.Second
 	defaultCacheSize   = 10000
 	defaultEnv         = "production"
+	defaultRateRPS     = 10.0
+	defaultRateBurst   = 20
 )
 
 type ServerConfig struct {
@@ -39,6 +41,10 @@ type ServerConfig struct {
 
 	// Cache configuration (nil = use default 1.0, 0 disables)
 	CacheTTLMultiplier *float64
+
+	// Rate limiting configuration
+	RateLimitRPS   float64
+	RateLimitBurst int
 }
 
 func NewConfig() (*ServerConfig, error) {
@@ -71,6 +77,20 @@ func NewConfig() (*ServerConfig, error) {
 
 	cacheTTLMultiplier := parseFloatPtr(os.Getenv("CACHE_TTL_MULTIPLIER"))
 
+	rateLimitRPS := defaultRateRPS
+	if s := os.Getenv("RATE_LIMIT_RPS"); s != "" {
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 {
+			rateLimitRPS = f
+		}
+	}
+
+	rateLimitBurst := defaultRateBurst
+	if s := os.Getenv("RATE_LIMIT_BURST"); s != "" {
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			rateLimitBurst = n
+		}
+	}
+
 	if err := validatePort(port); err != nil {
 		return nil, fmt.Errorf("invalid port: %w", err)
 	}
@@ -97,6 +117,8 @@ func NewConfig() (*ServerConfig, error) {
 		MockJitter:         mockJitter,
 		MockErrorRate:      mockErrorRate,
 		CacheTTLMultiplier: cacheTTLMultiplier,
+		RateLimitRPS:       rateLimitRPS,
+		RateLimitBurst:     rateLimitBurst,
 	}, nil
 }
 
@@ -169,8 +191,10 @@ func Run(cfg *ServerConfig) error {
 	}
 	defer kalshiClient.Close()
 
+	rateLimiter := NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, cfg.Logger)
+
 	keyStore := NewKeyStore(cfg.Logger)
-	router := setupRoutes(cfg.Logger, keyStore, kalshiClient)
+	router := setupRoutes(cfg.Logger, keyStore, kalshiClient, rateLimiter)
 
 	addr := cfg.Host + ":" + cfg.Port
 	cfg.Logger.Info("starting server", "addr", addr)

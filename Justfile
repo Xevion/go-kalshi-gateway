@@ -156,6 +156,8 @@ bench *args:
       MOCK_MODE: "true",
       MOCK_ERROR_RATE: errorRate.toString(),
       API_KEYS: "bench:bench-key",
+      RATE_LIMIT_RPS: "1000000",
+      RATE_LIMIT_BURST: "1000000",
     };
     if (latency) { env.MOCK_LATENCY = latency; env.MOCK_JITTER = jitter; }
     if (cacheMultiplier !== null) { env.CACHE_TTL_MULTIPLIER = cacheMultiplier; }

@@ -41,8 +41,9 @@ func setupBenchmarkRouter(b *testing.B) *chi.Mux {
 		},
 		logger: slog.Default(),
 	}
+	rateLimiter := NewRateLimiter(1000000, 1000000, slog.Default())
 
-	return setupRoutes(slog.Default(), keyStore, client)
+	return setupRoutes(slog.Default(), keyStore, client, rateLimiter)
 }
 
 func BenchmarkMarketEndpoint(b *testing.B) {
@@ -66,7 +67,8 @@ func BenchmarkHealthEndpoint(b *testing.B) {
 		logger: slog.Default(),
 	}
 
-	router := setupRoutes(slog.Default(), keyStore, client)
+	rateLimiter := NewRateLimiter(1000000, 1000000, slog.Default())
+	router := setupRoutes(slog.Default(), keyStore, client, rateLimiter)
 	req := httptest.NewRequest("GET", "/health", nil)
 
 	for b.Loop() {

@@ -26,7 +26,7 @@ type DataFetcher interface {
 	GetCategories(ctx context.Context) (kalshi.CategoriesTags, error)
 }
 
-func setupRoutes(logger *slog.Logger, keyStore *KeyStore, client DataFetcher) *chi.Mux {
+func setupRoutes(logger *slog.Logger, keyStore *KeyStore, client DataFetcher, rateLimiter *RateLimiter) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
@@ -40,6 +40,7 @@ func setupRoutes(logger *slog.Logger, keyStore *KeyStore, client DataFetcher) *c
 
 	r.Group(func(r chi.Router) {
 		r.Use(keyStore.Middleware())
+		r.Use(rateLimiter.Middleware()) // Key-based rate limiting
 
 		r.Route("/v1", func(r chi.Router) {
 			r.Get("/markets/{ticker}", handleGetMarket(logger, client))
