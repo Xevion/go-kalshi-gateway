@@ -37,6 +37,45 @@ web-check:
 bruno:
     cd api && bunx @usebruno/cli run . --env development
 
+# Build and run Docker container (Ctrl+C to stop and remove)
+docker:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    
+    IMAGE="go-kalshi-gateway:local"
+    CONTAINER="go-kalshi-gateway-dev"
+    
+    # Build image
+    echo "Building Docker image..."
+    docker build -t "$IMAGE" .
+    
+    # Prepare environment variables
+    ENV_ARGS=""
+    if [ -n "${API_KEYS:-}" ]; then
+        ENV_ARGS="-e API_KEYS=$API_KEYS"
+    fi
+    
+    # Cleanup function
+    cleanup() {
+        echo -e "\nStopping and removing container..."
+        docker stop "$CONTAINER" 2>/dev/null || true
+        docker rm "$CONTAINER" 2>/dev/null || true
+        exit 0
+    }
+    
+    # Set trap to cleanup on Ctrl+C
+    trap cleanup INT TERM
+    
+    # Remove any existing container with same name
+    docker rm -f "$CONTAINER" 2>/dev/null || true
+    
+    # Run container
+    echo "Starting container..."
+    docker run --name "$CONTAINER" -p 8080:8080 $ENV_ARGS "$IMAGE"
+    
+    # Cleanup if container exits normally
+    cleanup
+
 # Run Go benchmarks (in-process)
 bench-go:
     go test -bench=. -benchmem ./internal/server/
@@ -59,6 +98,23 @@ bench *args:
     const parsePercent = (s: string) => {
       if (s.endsWith("%")) return parseFloat(s) / 100;
       return parseFloat(s);
+    };
+
+    // Find a free port
+    const findFreePort = async (): Promise<number> => {
+      const server = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          data() {},
+          open() {},
+          close() {},
+          drain() {},
+        },
+      });
+      const port = server.port;
+      server.stop();
+      return port;
     };
 
     // Defaults
@@ -113,6 +169,10 @@ bench *args:
       if (d) duration = d;
     }
 
+    // Find free port
+    const port = await findFreePort();
+    const baseURL = `http://localhost:${port}`;
+
     // Zipf distribution (s=1.2) for realistic traffic
     const zipfS = 1.2;
     const weights = Array.from({ length: tickers }, (_, i) => 1 / Math.pow(i + 1, zipfS));
@@ -131,11 +191,11 @@ bench *args:
     const targetLines: string[] = [];
     for (let i = 0; i < targetCount; i++) {
       if (Math.random() < notFoundRate) {
-        targetLines.push(`GET http://localhost:8080/v1/markets/INVALID-${String(i).padStart(5, "0")}`);
+        targetLines.push(`GET ${baseURL}/v1/markets/INVALID-${String(i).padStart(5, "0")}`);
         invalidCount++;
       } else {
         const tickerIdx = pickTicker();
-        targetLines.push(`GET http://localhost:8080/v1/markets/MOCK-${String(tickerIdx + 1).padStart(4, "0")}`);
+        targetLines.push(`GET ${baseURL}/v1/markets/MOCK-${String(tickerIdx + 1).padStart(4, "0")}`);
       }
     }
     const targets = targetLines.join("\n");
@@ -150,9 +210,10 @@ bench *args:
     console.log("Building server...");
     await $(["go", "build", "-o", "bin/server", "./cmd/server"]);
 
-    // Start server
+    // Start server on random port
     const env: Record<string, string> = {
       ...process.env as Record<string, string>,
+      PORT: port.toString(),
       MOCK_MODE: "true",
       MOCK_ERROR_RATE: errorRate.toString(),
       API_KEYS: "bench:bench-key",
@@ -163,14 +224,15 @@ bench *args:
     if (cacheMultiplier !== null) { env.CACHE_TTL_MULTIPLIER = cacheMultiplier; }
     if (logLevel) { env.LOG_LEVEL = logLevel.toUpperCase(); }
 
-    // Capture logs if enabled
+    // Capture logs and stderr to detect startup failures
     const serverLogs: string[] = [];
+    const serverErrors: string[] = [];
     const captureOutput = logLevel !== null;
 
     const server = Bun.spawn(["./bin/server"], {
       env,
       stdout: captureOutput ? "pipe" : "ignore",
-      stderr: captureOutput ? "pipe" : "ignore",
+      stderr: "pipe", // Always capture stderr to detect failures
     });
 
     // Collect logs asynchronously
@@ -189,22 +251,95 @@ bench *args:
         }
       };
       readStream(server.stdout);
-      readStream(server.stderr);
     }
+
+    // Always collect stderr
+    const readStderr = async (stream: ReadableStream<Uint8Array> | null) => {
+      if (!stream) return;
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const text = decoder.decode(value);
+        for (const line of text.split("\n").filter(Boolean)) {
+          serverErrors.push(line);
+          if (captureOutput) serverLogs.push(line);
+        }
+      }
+    };
+    readStderr(server.stderr);
+
+    let serverExited = false;
+    server.exited.then((code) => {
+      serverExited = true;
+      if (!serverReady) {
+        console.log(`\n❌ Server process exited unexpectedly with code ${code}`);
+        if (serverErrors.length > 0) {
+          console.log("\nServer errors:");
+          for (const err of serverErrors) {
+            console.log(err);
+          }
+        }
+      }
+    });
 
     const cleanup = () => { try { server.kill(); } catch {} };
     process.on("exit", cleanup);
     process.on("SIGINT", () => { cleanup(); process.exit(1); });
 
-    // Wait for health
-    process.stdout.write("Waiting for server...");
-    for (let i = 0; i < 30; i++) {
+    // Wait for health and validate server is responding correctly
+    process.stdout.write(`Starting server on port ${port}...`);
+    let serverReady = false;
+    const startTime = Date.now();
+    
+    for (let i = 0; i < 50; i++) {
+      // Check if server process died
+      if (serverExited) {
+        cleanup();
+        process.exit(1);
+      }
+
       try {
-        const r = await fetch("http://localhost:8080/health");
-        if (r.ok) { console.log(" ready"); break; }
-      } catch {}
+        const healthURL = `${baseURL}/health`;
+        const r = await fetch(healthURL);
+        
+        if (r.ok) {
+          // Make a test request to verify it's the right server binary
+          const testURL = `${baseURL}/v1/markets/MOCK-0001`;
+          const testResp = await fetch(testURL, {
+            headers: { "Authorization": "Bearer bench-key" }
+          });
+          
+          if (testResp.ok || testResp.status === 404) {
+            serverReady = true;
+            const elapsed = Date.now() - startTime;
+            console.log(` ready (${elapsed}ms)`);
+            break;
+          } else {
+            console.log(`\n❌ Unexpected response from server: ${testResp.status}`);
+            cleanup();
+            process.exit(1);
+          }
+        }
+      } catch (e) {
+        // Connection failed, server not ready yet
+      }
+      
       process.stdout.write(".");
       await Bun.sleep(100);
+    }
+
+    if (!serverReady) {
+      console.log("\n❌ Server failed to start within timeout period");
+      if (serverErrors.length > 0) {
+        console.log("\nServer errors:");
+        for (const err of serverErrors) {
+          console.log(err);
+        }
+      }
+      cleanup();
+      process.exit(1);
     }
 
     const vegeta = (attackArgs: string[], report?: string[]) => {
