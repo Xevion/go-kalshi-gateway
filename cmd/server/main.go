@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/xevion/go-kalshi-gateway/internal"
 	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
 )
 
@@ -112,15 +113,77 @@ func main() {
 	kalshiClient := kalshi.NewClient(kalshiURL, 10*time.Second, logger)
 	defer kalshiClient.Close()
 
+	appCache, err := internal.NewCache(10000)
+	if err != nil {
+		logger.Error("failed to create cache", "error", err)
+		os.Exit(1)
+	}
+	defer appCache.Close()
+
+	jsonError := func(w http.ResponseWriter, message string, status int) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(map[string]string{"error": message})
+	}
+
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(loggingMiddleware(logger))
 
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		jsonError(w, "route not found", http.StatusNotFound)
+	})
+
+	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		jsonError(w, "method not allowed", http.StatusMethodNotAllowed)
+	})
+
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	})
+
+	r.Route("/v1", func(r chi.Router) {
+		r.Get("/markets/{ticker}", func(w http.ResponseWriter, r *http.Request) {
+			ticker := chi.URLParam(r, "ticker")
+			if ticker == "" {
+				jsonError(w, "ticker required", http.StatusBadRequest)
+				return
+			}
+
+			cacheKey := "market:" + ticker
+			if cached, found := appCache.Get(cacheKey); found {
+				logger.Debug("cache hit", "ticker", ticker)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Cache", "HIT")
+				if err := json.NewEncoder(w).Encode(cached); err != nil {
+					logger.Error("failed to encode cached response", "error", err)
+				}
+				return
+			}
+
+			logger.Debug("cache miss", "ticker", ticker)
+			market, err := kalshiClient.GetMarket(r.Context(), ticker)
+			if err != nil {
+				if err == kalshi.ErrNotFound {
+					jsonError(w, "market not found", http.StatusNotFound)
+					return
+				}
+				logger.Error("failed to fetch market", "ticker", ticker, "error", err)
+				jsonError(w, "internal server error", http.StatusInternalServerError)
+				return
+			}
+
+			appCache.Set(cacheKey, market, 30*time.Second)
+
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Cache", "MISS")
+			if err := json.NewEncoder(w).Encode(market); err != nil {
+				logger.Error("failed to encode response", "error", err)
+			}
+		})
 	})
 
 	addr := host + ":" + port
