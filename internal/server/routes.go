@@ -3,13 +3,18 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"path"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
+	"github.com/xevion/go-kalshi-gateway/internal/static"
 )
 
 type DataFetcher interface {
@@ -26,15 +31,8 @@ func setupRoutes(logger *slog.Logger, keyStore *KeyStore, client DataFetcher) *c
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
+	r.Use(corsMiddleware)
 	r.Use(loggingMiddleware(logger))
-
-	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		JSONError(w, logger, "route not found", http.StatusNotFound)
-	})
-
-	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-		JSONError(w, logger, "method not allowed", http.StatusMethodNotAllowed)
-	})
 
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		JSONOk(w, logger, map[string]string{"status": "ok"})
@@ -69,7 +67,118 @@ func setupRoutes(logger *slog.Logger, keyStore *KeyStore, client DataFetcher) *c
 		})
 	})
 
+	// Static file serving for frontend (SPA)
+	r.Get("/*", staticFileHandler(logger))
+
 	return r
+}
+
+func staticFileHandler(logger *slog.Logger) http.HandlerFunc {
+	// Get the embedded filesystem, stripping the "dist" prefix
+	staticFS, err := fs.Sub(static.Files, "dist")
+	if err != nil {
+		logger.Error("failed to create static filesystem", "error", err)
+		return func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "static files not available", http.StatusInternalServerError)
+		}
+	}
+
+	return func(w http.ResponseWriter, r *http.Request) {
+		// Clean the path
+		reqPath := strings.TrimPrefix(r.URL.Path, "/")
+		if reqPath == "" {
+			reqPath = "index.html"
+		}
+
+		// Try to open the file
+		file, err := staticFS.Open(reqPath)
+		if err != nil {
+			// File not found, serve index.html for SPA routing
+			file, err = staticFS.Open("index.html")
+			if err != nil {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			reqPath = "index.html"
+		}
+		defer file.Close()
+
+		// Get file info
+		stat, err := file.Stat()
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+
+		// If it's a directory, try index.html
+		if stat.IsDir() {
+			file.Close()
+			indexPath := path.Join(reqPath, "index.html")
+			file, err = staticFS.Open(indexPath)
+			if err != nil {
+				// Fallback to root index.html for SPA
+				file, err = staticFS.Open("index.html")
+				if err != nil {
+					http.Error(w, "not found", http.StatusNotFound)
+					return
+				}
+				reqPath = "index.html"
+			} else {
+				reqPath = indexPath
+			}
+			stat, _ = file.Stat()
+		}
+
+		// Set content type based on extension
+		contentType := getContentType(reqPath)
+		w.Header().Set("Content-Type", contentType)
+
+		// For assets, set cache headers
+		if strings.HasPrefix(reqPath, "_app/") || strings.HasSuffix(reqPath, ".js") || strings.HasSuffix(reqPath, ".css") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+
+		// Serve the file
+		if seeker, ok := file.(io.ReadSeeker); ok {
+			http.ServeContent(w, r, stat.Name(), stat.ModTime(), seeker)
+		} else {
+			// Fallback for non-seekable files
+			w.Header().Set("Content-Length", strconv.FormatInt(stat.Size(), 10))
+			io.Copy(w, file)
+		}
+	}
+}
+
+func getContentType(filePath string) string {
+	ext := strings.ToLower(path.Ext(filePath))
+	switch ext {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".js":
+		return "application/javascript; charset=utf-8"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".ico":
+		return "image/x-icon"
+	case ".woff":
+		return "font/woff"
+	case ".woff2":
+		return "font/woff2"
+	case ".ttf":
+		return "font/ttf"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 func handleGetMarket(logger *slog.Logger, client DataFetcher) http.HandlerFunc {

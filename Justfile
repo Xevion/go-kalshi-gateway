@@ -1,10 +1,14 @@
+set dotenv-load := true
+
 default:
     @just --list
 
-build:
+build: web-build
+    rm -rf internal/static/dist && cp -r web/build internal/static/dist
     go build -o bin/server ./cmd/server
 
 run: build
+    # Create .env with API_KEYS set, e.g. "test-key-value" or "optional-name:test-key-value"
     bin/server
 
 dev:
@@ -16,6 +20,19 @@ check:
 
 test:
     go test ./... -v
+
+# Web frontend recipes
+web-install:
+    cd web && bun install
+
+web-dev:
+    cd web && bun run dev
+
+web-build:
+    cd web && bun run build
+
+web-check:
+    cd web && bun run check && bun run lint
 
 bruno:
     cd api && bunx @usebruno/cli run . --env development

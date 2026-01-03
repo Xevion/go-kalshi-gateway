@@ -25,3 +25,11 @@ api/environments/*.env
 
 # OS
 .DS_Store
+
+# Frontend build output (embedded at build time)
+internal/static/dist/*
+!internal/static/dist/.gitkeep
+
+# Web build artifacts
+web/build/
+web/.svelte-kit/

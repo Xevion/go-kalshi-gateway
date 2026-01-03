@@ -209,11 +209,13 @@ func cached[T any](c *Client, key string, ttl time.Duration, fetch func() (T, er
 	}
 
 	if val, ok := c.cache.Get(key); ok {
+		c.logger.Debug("cache hit", "key", key)
 		return val.(T), nil
 	}
 
 	result, err, _ := c.singleFlight.Do(key, func() (any, error) {
 		if val, ok := c.cache.Get(key); ok {
+			c.logger.Debug("cache hit", "key", key)
 			return val.(T), nil
 		}
 		c.logger.Debug("cache miss", "key", key)
