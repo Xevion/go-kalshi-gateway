@@ -28,10 +28,6 @@ type Market struct {
 	OpenInterest   int       `json:"open_interest"`
 }
 
-type marketResponse struct {
-	Market Market `json:"market"`
-}
-
 type OrderbookLevel struct {
 	Price    int `json:"price"`
 	Quantity int `json:"quantity"`
@@ -40,10 +36,6 @@ type OrderbookLevel struct {
 type Orderbook struct {
 	Yes []OrderbookLevel `json:"yes"`
 	No  []OrderbookLevel `json:"no"`
-}
-
-type orderbookResponse struct {
-	Orderbook Orderbook `json:"orderbook"`
 }
 
 type Trade struct {

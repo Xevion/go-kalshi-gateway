@@ -4,19 +4,56 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/dgraph-io/ristretto/v2"
 	"resty.dev/v3"
 )
 
-type Client struct {
-	http   *resty.Client
-	cache  *ristretto.Cache[string, any]
-	logger *slog.Logger
+// MarketFetcher defines the interface for fetching market data.
+// Used by handlers to allow mocking in tests/benchmarks.
+type MarketFetcher interface {
+	GetRichMarket(ctx context.Context, ticker string) (*RichMarket, error)
 }
 
-func NewClient(baseURL string, timeout time.Duration, cacheSize int64, logger *slog.Logger) (*Client, error) {
+type Client struct {
+	http     *resty.Client
+	cache    *ristretto.Cache[string, any]
+	logger   *slog.Logger
+	cacheTTL time.Duration // 0 disables caching
+}
+
+// ClientOption configures the Client
+type ClientOption func(*clientOptions)
+
+type clientOptions struct {
+	transport http.RoundTripper
+	cacheTTL  *time.Duration // nil = use default, 0 disables caching
+}
+
+// WithTransport sets a custom HTTP transport (useful for mocking)
+func WithTransport(rt http.RoundTripper) ClientOption {
+	return func(o *clientOptions) {
+		o.transport = rt
+	}
+}
+
+// WithCacheTTL sets a custom cache TTL. Use 0 to disable caching, nil for default.
+func WithCacheTTL(ttl *time.Duration) ClientOption {
+	return func(o *clientOptions) {
+		o.cacheTTL = ttl
+	}
+}
+
+const defaultCacheTTL = 10 * time.Second
+
+func NewClient(baseURL string, timeout time.Duration, cacheSize int64, logger *slog.Logger, opts ...ClientOption) (*Client, error) {
+	options := &clientOptions{}
+	for _, opt := range opts {
+		opt(options)
+	}
+
 	cache, err := ristretto.NewCache(&ristretto.Config[string, any]{
 		NumCounters: cacheSize * 10,
 		MaxCost:     cacheSize,
@@ -26,14 +63,25 @@ func NewClient(baseURL string, timeout time.Duration, cacheSize int64, logger *s
 		return nil, fmt.Errorf("create cache: %w", err)
 	}
 
-	http := resty.New().
+	httpClient := resty.New().
 		SetBaseURL(baseURL).
 		SetTimeout(timeout)
 
+	if options.transport != nil {
+		httpClient.SetTransport(options.transport)
+	}
+
+	// Resolve cache TTL: nil = default, 0 disables, positive is custom
+	cacheTTL := defaultCacheTTL
+	if options.cacheTTL != nil {
+		cacheTTL = *options.cacheTTL
+	}
+
 	return &Client{
-		http:   http,
-		cache:  cache,
-		logger: logger,
+		http:     httpClient,
+		cache:    cache,
+		logger:   logger,
+		cacheTTL: cacheTTL,
 	}, nil
 }
 
@@ -51,7 +99,9 @@ func (c *Client) setCache(key string, value any, ttl time.Duration) {
 }
 
 func (c *Client) GetMarket(ctx context.Context, ticker string) (*Market, error) {
-	var result marketResponse
+	var result struct {
+		Market Market `json:"market"`
+	}
 
 	resp, err := c.http.R().
 		SetContext(ctx).
@@ -75,7 +125,9 @@ func (c *Client) GetMarket(ctx context.Context, ticker string) (*Market, error) 
 }
 
 func (c *Client) GetOrderbook(ctx context.Context, ticker string) (*Orderbook, error) {
-	var result orderbookResponse
+	var result struct {
+		Orderbook Orderbook `json:"orderbook"`
+	}
 
 	resp, err := c.http.R().
 		SetContext(ctx).
@@ -129,19 +181,19 @@ func (c *Client) GetTrades(ctx context.Context, ticker string, limit int) ([]Tra
 	return result.Trades, nil
 }
 
-const richMarketTTL = 10 * time.Second
-
 func (c *Client) GetRichMarket(ctx context.Context, ticker string) (*RichMarket, error) {
 	cacheKey := "rich:" + ticker
 
-	if cached, found := c.getCached(cacheKey); found {
-		if rich, ok := cached.(*RichMarket); ok {
-			c.logger.Debug("cache hit", "ticker", ticker)
-			return rich, nil
+	// Only check cache if caching is enabled
+	if c.cacheTTL > 0 {
+		if cached, found := c.getCached(cacheKey); found {
+			if rich, ok := cached.(*RichMarket); ok {
+				c.logger.Debug("cache hit", "ticker", ticker)
+				return rich, nil
+			}
 		}
+		c.logger.Debug("cache miss, fetching", "ticker", ticker)
 	}
-
-	c.logger.Debug("cache miss, fetching", "ticker", ticker)
 
 	type result[T any] struct {
 		data T
@@ -192,6 +244,8 @@ func (c *Client) GetRichMarket(ctx context.Context, ticker string) (*RichMarket,
 		c.logger.Debug("trades fetch failed", "ticker", ticker, "error", tradesRes.err)
 	}
 
-	c.setCache(cacheKey, rich, richMarketTTL)
+	if c.cacheTTL > 0 {
+		c.setCache(cacheKey, rich, c.cacheTTL)
+	}
 	return rich, nil
 }

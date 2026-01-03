@@ -11,7 +11,7 @@ import (
 	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
 )
 
-func setupRoutes(logger *slog.Logger, keyStore *KeyStore, kalshiClient *kalshi.Client) *chi.Mux {
+func setupRoutes(logger *slog.Logger, keyStore *KeyStore, kalshiClient kalshi.MarketFetcher) *chi.Mux {
 	jsonError := func(w http.ResponseWriter, message string, status int) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
