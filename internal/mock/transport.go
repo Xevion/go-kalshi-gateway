@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
@@ -18,11 +19,17 @@ type MockConfig struct {
 	Jitter       *time.Duration
 	ErrorRate    *float64
 	NotFoundRate *float64
+
+	// For resilience testing
+	StatusCode *int           // Force specific status code for all responses
+	RetryAfter *time.Duration // Add Retry-After header when returning 429
+	FailFirstN int            // Fail first N requests with StatusCode, then succeed
 }
 
 type Transport struct {
-	config MockConfig
-	routes []route
+	config       MockConfig
+	routes       []route
+	requestCount atomic.Int32 // tracks total requests for FailFirstN
 }
 
 type route struct {
@@ -55,13 +62,33 @@ func (t *Transport) buildRoutes() []route {
 }
 
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	count := int(t.requestCount.Add(1))
 	t.simulateLatency()
+
+	// Handle FailFirstN: fail with StatusCode for first N requests
+	if t.config.FailFirstN > 0 && count <= t.config.FailFirstN {
+		statusCode := http.StatusInternalServerError
+		if t.config.StatusCode != nil {
+			statusCode = *t.config.StatusCode
+		}
+		return t.errorResponseWithStatus(statusCode, "simulated failure"), nil
+	}
+
+	// Handle forced status code (after FailFirstN passes)
+	if t.config.StatusCode != nil && t.config.FailFirstN == 0 {
+		return t.errorResponseWithStatus(*t.config.StatusCode, "forced status code"), nil
+	}
 
 	if resp := t.simulateErrors(); resp != nil {
 		return resp, nil
 	}
 
 	return t.handleRequest(req), nil
+}
+
+// RequestCount returns the total number of requests made
+func (t *Transport) RequestCount() int {
+	return int(t.requestCount.Load())
 }
 
 func (t *Transport) simulateLatency() {
@@ -285,4 +312,13 @@ func (t *Transport) jsonResponse(status int, body any) *http.Response {
 func (t *Transport) errorResponse(status int, message string) *http.Response {
 	body := map[string]string{"error": message}
 	return t.jsonResponse(status, body)
+}
+
+func (t *Transport) errorResponseWithStatus(status int, message string) *http.Response {
+	resp := t.errorResponse(status, message)
+	// Add Retry-After header for 429 responses
+	if status == http.StatusTooManyRequests && t.config.RetryAfter != nil {
+		resp.Header.Set("Retry-After", strconv.Itoa(int(t.config.RetryAfter.Seconds())))
+	}
+	return resp
 }

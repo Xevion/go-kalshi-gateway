@@ -53,8 +53,7 @@ func setupRoutes(logger *slog.Logger, keyStore *KeyStore, client DataFetcher) *c
 			r.Get("/categories", func(w http.ResponseWriter, r *http.Request) {
 				categories, err := client.GetCategories(r.Context())
 				if err != nil {
-					logger.Error("categories fetch failed", "error", err)
-					JSONError(w, logger, "internal server error", http.StatusInternalServerError)
+					handleUpstreamError(w, logger, err, "endpoint", "categories")
 					return
 				}
 				JSONOk(w, logger, map[string]any{"categories": categories})
@@ -62,8 +61,7 @@ func setupRoutes(logger *slog.Logger, keyStore *KeyStore, client DataFetcher) *c
 			r.Get("/exchange/status", func(w http.ResponseWriter, r *http.Request) {
 				status, err := client.GetExchangeStatus(r.Context())
 				if err != nil {
-					logger.Error("exchange status fetch failed", "error", err)
-					JSONError(w, logger, "internal server error", http.StatusInternalServerError)
+					handleUpstreamError(w, logger, err, "endpoint", "exchange/status")
 					return
 				}
 				JSONOk(w, logger, status)
@@ -84,12 +82,7 @@ func handleGetMarket(logger *slog.Logger, client DataFetcher) http.HandlerFunc {
 
 		rich, err := client.GetRichMarket(r.Context(), ticker)
 		if err != nil {
-			if errors.Is(err, kalshi.ErrNotFound) {
-				JSONError(w, logger, "market not found", http.StatusNotFound)
-				return
-			}
-			logger.Error("failed to fetch market", "ticker", ticker, "error", err)
-			JSONError(w, logger, "internal server error", http.StatusInternalServerError)
+			handleUpstreamError(w, logger, err, "ticker", ticker)
 			return
 		}
 
@@ -109,8 +102,7 @@ func handleListMarkets(logger *slog.Logger, client DataFetcher) http.HandlerFunc
 
 		markets, cursor, err := client.GetMarkets(r.Context(), params)
 		if err != nil {
-			logger.Error("failed to fetch markets", "error", err)
-			JSONError(w, logger, "internal server error", http.StatusInternalServerError)
+			handleUpstreamError(w, logger, err, "endpoint", "markets")
 			return
 		}
 
@@ -134,12 +126,7 @@ func handleGetSeriesByCategory(logger *slog.Logger, client DataFetcher) http.Han
 
 		series, nextCursor, err := client.GetSeriesByCategory(r.Context(), category, cursor, limit)
 		if err != nil {
-			if errors.Is(err, kalshi.ErrNotFound) {
-				JSONError(w, logger, "category not found", http.StatusNotFound)
-				return
-			}
-			logger.Error("failed to fetch series", "category", category, "error", err)
-			JSONError(w, logger, "internal server error", http.StatusInternalServerError)
+			handleUpstreamError(w, logger, err, "category", category)
 			return
 		}
 
@@ -160,12 +147,7 @@ func handleGetEventOverview(logger *slog.Logger, client DataFetcher) http.Handle
 
 		overview, err := client.GetEventOverview(r.Context(), eventTicker)
 		if err != nil {
-			if errors.Is(err, kalshi.ErrNotFound) {
-				JSONError(w, logger, "event not found", http.StatusNotFound)
-				return
-			}
-			logger.Error("failed to fetch event overview", "eventTicker", eventTicker, "error", err)
-			JSONError(w, logger, "internal server error", http.StatusInternalServerError)
+			handleUpstreamError(w, logger, err, "eventTicker", eventTicker)
 			return
 		}
 
@@ -181,4 +163,40 @@ func parseLimit(s string) int {
 		return n
 	}
 	return 0
+}
+
+// handleUpstreamError handles errors from the Kalshi client with appropriate
+// HTTP responses based on error type
+func handleUpstreamError(w http.ResponseWriter, logger *slog.Logger, err error, resourceKey, resourceValue string) {
+	// Check for sentinel not found error
+	if errors.Is(err, kalshi.ErrNotFound) {
+		JSONError(w, logger, "not found", http.StatusNotFound)
+		return
+	}
+
+	// Check for rich API error
+	var apiErr *kalshi.APIError
+	if errors.As(err, &apiErr) {
+		switch {
+		case apiErr.IsNotFound():
+			JSONError(w, logger, "not found", http.StatusNotFound)
+		case apiErr.IsCircuitOpen():
+			logger.Warn("circuit breaker open", resourceKey, resourceValue)
+			JSONError(w, logger, "service temporarily unavailable", http.StatusServiceUnavailable)
+		case apiErr.IsRateLimited():
+			logger.Warn("upstream rate limited", resourceKey, resourceValue, "retry_after", apiErr.RetryAfter)
+			JSONError(w, logger, "service temporarily unavailable", http.StatusServiceUnavailable)
+		case apiErr.IsServerError():
+			logger.Error("upstream server error", resourceKey, resourceValue, "error", err)
+			JSONError(w, logger, "upstream error", http.StatusBadGateway)
+		default:
+			logger.Error("upstream error", resourceKey, resourceValue, "error", err)
+			JSONError(w, logger, "internal server error", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	// Fallback for unexpected errors
+	logger.Error("unexpected error", resourceKey, resourceValue, "error", err)
+	JSONError(w, logger, "internal server error", http.StatusInternalServerError)
 }

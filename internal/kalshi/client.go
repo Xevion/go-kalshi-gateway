@@ -2,35 +2,16 @@ package kalshi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/dgraph-io/ristretto/v2"
 	"golang.org/x/sync/singleflight"
 	"resty.dev/v3"
 )
-
-var ErrNotFound = errors.New("not found")
-
-type APIError struct {
-	Op     string
-	Ticker string
-	Err    error
-}
-
-func (e *APIError) Error() string {
-	if e.Ticker != "" {
-		return fmt.Sprintf("%s %s: %v", e.Op, e.Ticker, e.Err)
-	}
-	return fmt.Sprintf("%s: %v", e.Op, e.Err)
-}
-
-func (e *APIError) Unwrap() error {
-	return e.Err
-}
 
 type Client struct {
 	httpClient         *resty.Client
@@ -45,6 +26,7 @@ type ClientOption func(*clientOptions)
 type clientOptions struct {
 	transport          http.RoundTripper
 	cacheTTLMultiplier *float64
+	resilience         *ResilienceConfig
 }
 
 func WithTransport(rt http.RoundTripper) ClientOption {
@@ -56,6 +38,12 @@ func WithTransport(rt http.RoundTripper) ClientOption {
 func WithCacheTTLMultiplier(multiplier float64) ClientOption {
 	return func(o *clientOptions) {
 		o.cacheTTLMultiplier = &multiplier
+	}
+}
+
+func WithResilience(cfg ResilienceConfig) ClientOption {
+	return func(o *clientOptions) {
+		o.resilience = &cfg
 	}
 }
 
@@ -137,6 +125,42 @@ func NewClient(baseURL string, timeout time.Duration, cacheSize int64, logger *s
 			SetTimeout(timeout)
 	}
 
+	// Apply resilience configuration
+	resilience := DefaultResilienceConfig()
+	if options.resilience != nil {
+		resilience = *options.resilience
+	}
+
+	// Configure retry behavior
+	if resilience.RetryCount > 0 {
+		httpClient.
+			SetRetryCount(resilience.RetryCount).
+			SetRetryWaitTime(resilience.RetryWaitTime).
+			SetRetryMaxWaitTime(resilience.RetryMaxWaitTime).
+			SetRetryDefaultConditions(true). // retry on connection errors
+			AddRetryConditions(retryOnServerErrors).
+			AddRetryHooks(func(resp *resty.Response, err error) {
+				status := 0
+				if resp != nil {
+					status = resp.StatusCode()
+				}
+				logger.Warn("retrying request",
+					"status", status,
+					"error", err,
+				)
+			})
+	}
+
+	if resilience.CircuitBreakerEnabled {
+		cb := resty.NewCircuitBreakerWithCount(
+			uint64(resilience.CircuitBreakerFailureThreshold),
+			uint64(resilience.CircuitBreakerSuccessThreshold),
+			resilience.CircuitBreakerTimeout,
+			circuitBreakerPolicy,
+		)
+		httpClient.SetCircuitBreaker(cb)
+	}
+
 	cacheTTLMultiplier := 1.0
 	if options.cacheTTLMultiplier != nil {
 		cacheTTLMultiplier = *options.cacheTTLMultiplier
@@ -148,6 +172,29 @@ func NewClient(baseURL string, timeout time.Duration, cacheSize int64, logger *s
 		logger:             logger,
 		cacheTTLMultiplier: cacheTTLMultiplier,
 	}, nil
+}
+
+// retryOnServerErrors returns true for status codes that warrant a retry (429, 5xx)
+func retryOnServerErrors(resp *resty.Response, _ error) bool {
+	if resp == nil {
+		return false
+	}
+	code := resp.StatusCode()
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusInternalServerError ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
+// circuitBreakerPolicy determines when to count a response as a failure
+func circuitBreakerPolicy(resp *http.Response) bool {
+	if resp == nil {
+		return true
+	}
+	// Count 429 and 5xx as failures
+	return resp.StatusCode == http.StatusTooManyRequests ||
+		resp.StatusCode >= http.StatusInternalServerError
 }
 
 func (c *Client) Close() error {
@@ -199,15 +246,59 @@ func clampLimit(limit int) int {
 
 func (c *Client) handleAPIResponse(resp *resty.Response, op, ticker string, err error) error {
 	if err != nil {
-		return &APIError{Op: op, Ticker: ticker, Err: err}
+		if err == resty.ErrCircuitBreakerOpen {
+			return &APIError{
+				Op:     op,
+				Ticker: ticker,
+				Kind:   ErrKindCircuitOpen,
+				Err:    ErrCircuitOpen,
+			}
+		}
+		return &APIError{
+			Op:     op,
+			Ticker: ticker,
+			Kind:   classifyError(err),
+			Err:    err,
+		}
 	}
-	if resp.StatusCode() == 404 {
+
+	statusCode := resp.StatusCode()
+
+	if statusCode >= 200 && statusCode < 300 {
+		return nil
+	}
+
+	// 404 returns sentinel for easy checking
+	if statusCode == http.StatusNotFound {
 		return ErrNotFound
 	}
-	if resp.IsError() {
-		return &APIError{Op: op, Ticker: ticker, Err: fmt.Errorf("API error: %d", resp.StatusCode())}
+
+	// Build rich error for other status codes
+	apiErr := &APIError{
+		Op:         op,
+		Ticker:     ticker,
+		StatusCode: statusCode,
+		Kind:       classifyStatusCode(statusCode),
+		Err:        fmt.Errorf("HTTP %d", statusCode),
 	}
-	return nil
+
+	// Parse Retry-After header for rate limiting
+	if statusCode == http.StatusTooManyRequests {
+		if ra := resp.Header().Get("Retry-After"); ra != "" {
+			apiErr.RetryAfter = parseRetryAfter(ra)
+		}
+	}
+
+	return apiErr
+}
+
+// parseRetryAfter parses the Retry-After header value (seconds or HTTP-date)
+func parseRetryAfter(value string) time.Duration {
+	if secs, err := strconv.Atoi(value); err == nil {
+		return time.Duration(secs) * time.Second
+	}
+	// TODO: Could add HTTP-date parsing here if needed
+	return 0
 }
 
 func (c *Client) GetMarket(ctx context.Context, ticker string) (*Market, error) {
