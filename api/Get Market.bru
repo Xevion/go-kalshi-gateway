@@ -1,0 +1,19 @@
+meta {
+  name: Get Market
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/v1/markets/:ticker
+}
+
+params:path {
+  ticker: {{marketTicker}}
+}
+
+tests {
+  test("status is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+}

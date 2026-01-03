@@ -1,0 +1,31 @@
+meta {
+  name: List Markets
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/v1/markets
+}
+
+params:query {
+  ~status: open
+  ~event_ticker:
+  ~series_ticker:
+  ~cursor:
+  ~limit: 100
+}
+
+script:post-response {
+  const markets = res.body.markets;
+  if (markets && markets.length > 0) {
+    bru.setVar("marketTicker", markets[0].ticker);
+    bru.setVar("eventTicker", markets[0].event_ticker);
+  }
+}
+
+tests {
+  test("status is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+}

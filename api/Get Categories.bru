@@ -1,0 +1,25 @@
+meta {
+  name: Get Categories
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/v1/categories
+}
+
+script:post-response {
+  const categories = res.body.categories;
+  if (categories) {
+    const names = Object.keys(categories);
+    if (names.length > 0) {
+      bru.setVar("category", names[0]);
+    }
+  }
+}
+
+tests {
+  test("status is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+}

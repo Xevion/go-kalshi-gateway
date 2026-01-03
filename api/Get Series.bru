@@ -1,0 +1,24 @@
+meta {
+  name: Get Series
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/v1/categories/:category/series
+}
+
+params:path {
+  category: {{category}}
+}
+
+params:query {
+  ~cursor:
+  ~limit: 100
+}
+
+tests {
+  test("status is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+}

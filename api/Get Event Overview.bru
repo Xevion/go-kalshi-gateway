@@ -1,0 +1,19 @@
+meta {
+  name: Get Event Overview
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/v1/events/:eventTicker/overview
+}
+
+params:path {
+  eventTicker: {{eventTicker}}
+}
+
+tests {
+  test("status is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+}

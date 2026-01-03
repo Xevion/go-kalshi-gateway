@@ -17,6 +17,9 @@ check:
 test:
     go test ./... -v
 
+bruno:
+    cd api && bunx @usebruno/cli run . --env development
+
 # Run Go benchmarks (in-process)
 bench-go:
     go test -bench=. -benchmem ./internal/server/
