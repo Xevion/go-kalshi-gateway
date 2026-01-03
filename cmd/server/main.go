@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/lmittmann/tint"
 	"github.com/xevion/go-kalshi-gateway/internal/kalshi"
 )
 
@@ -36,13 +37,14 @@ func setupLogger() *slog.Logger {
 		level = slog.LevelDebug
 	}
 
-	opts := &slog.HandlerOptions{Level: level}
-
 	var handler slog.Handler
 	if env == "development" {
-		handler = slog.NewTextHandler(os.Stdout, opts)
+		handler = tint.NewHandler(os.Stdout, &tint.Options{
+			Level:      level,
+			TimeFormat: time.Kitchen,
+		})
 	} else {
-		handler = slog.NewJSONHandler(os.Stdout, opts)
+		handler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})
 	}
 
 	return slog.New(handler)
