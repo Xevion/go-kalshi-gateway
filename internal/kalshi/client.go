@@ -64,6 +64,13 @@ func WithCacheTTL(ttl *time.Duration) ClientOption {
 const (
 	defaultCacheTTL   = 10 * time.Second
 	defaultTradeLimit = 20
+
+	// Connection pool defaults for production use.
+	// Tuned for a single upstream host (Kalshi API) with concurrent requests.
+	defaultMaxIdleConns        = 100
+	defaultMaxIdleConnsPerHost = 32  // Each GetRichMarket spawns 3 parallel requests
+	defaultMaxConnsPerHost     = 100 // Prevents connection storms under burst load
+	defaultIdleConnTimeout     = 90 * time.Second
 )
 
 func NewClient(baseURL string, timeout time.Duration, cacheSize int64, logger *slog.Logger, opts ...ClientOption) (*Client, error) {
@@ -110,12 +117,23 @@ func NewClient(baseURL string, timeout time.Duration, cacheSize int64, logger *s
 		return nil, fmt.Errorf("create cache: %w", err)
 	}
 
-	httpClient := resty.New().
-		SetBaseURL(baseURL).
-		SetTimeout(timeout)
-
+	var httpClient *resty.Client
 	if options.transport != nil {
-		httpClient.SetTransport(options.transport)
+		// Custom transport provided (e.g., mock transport for testing)
+		httpClient = resty.New().
+			SetBaseURL(baseURL).
+			SetTimeout(timeout).
+			SetTransport(options.transport)
+	} else {
+		// Production: use optimized connection pool settings
+		httpClient = resty.NewWithTransportSettings(&resty.TransportSettings{
+			MaxIdleConns:        defaultMaxIdleConns,
+			MaxIdleConnsPerHost: defaultMaxIdleConnsPerHost,
+			MaxConnsPerHost:     defaultMaxConnsPerHost,
+			IdleConnTimeout:     defaultIdleConnTimeout,
+		}).
+			SetBaseURL(baseURL).
+			SetTimeout(timeout)
 	}
 
 	cacheTTL := defaultCacheTTL
