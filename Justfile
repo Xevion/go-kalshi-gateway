@@ -2,7 +2,7 @@ default:
     @just --list
 
 dev:
-    go run cmd/server/main.go
+    ENV=development go run cmd/server/main.go
 
 check:
     go vet ./...
