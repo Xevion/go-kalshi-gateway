@@ -2,6 +2,7 @@ package server
 
 import (
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -75,14 +76,30 @@ func BenchmarkHealthEndpoint(b *testing.B) {
 }
 
 func BenchmarkAuthMiddleware(b *testing.B) {
-	router := setupBenchmarkRouter(b)
+	keyStore := &KeyStore{
+		keys: map[string]KeyInfo{
+			"bench-key": {
+				ID:        "bench-id",
+				Name:      "benchmark",
+				CreatedAt: time.Now(),
+			},
+		},
+		logger: slog.Default(),
+	}
 
-	req := httptest.NewRequest("GET", "/v1/markets/BTC-50K", nil)
+	// Minimal no-op handler to isolate middleware cost
+	noopHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	handler := keyStore.Middleware()(noopHandler)
+
+	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("Authorization", "Bearer bench-key")
 
 	for b.Loop() {
 		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
+		handler.ServeHTTP(w, req)
 	}
 }
 
