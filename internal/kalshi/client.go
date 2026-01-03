@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dgraph-io/ristretto/v2"
+	"golang.org/x/sync/singleflight"
 	"resty.dev/v3"
 )
 
@@ -20,6 +21,7 @@ type MarketFetcher interface {
 type Client struct {
 	http     *resty.Client
 	cache    *ristretto.Cache[string, any]
+	sfGroup  singleflight.Group // coalesces concurrent requests for same key
 	logger   *slog.Logger
 	cacheTTL time.Duration // 0 disables caching
 }
@@ -184,7 +186,7 @@ func (c *Client) GetTrades(ctx context.Context, ticker string, limit int) ([]Tra
 func (c *Client) GetRichMarket(ctx context.Context, ticker string) (*RichMarket, error) {
 	cacheKey := "rich:" + ticker
 
-	// Only check cache if caching is enabled
+	// Fast path: check cache first
 	if c.cacheTTL > 0 {
 		if cached, found := c.getCached(cacheKey); found {
 			if rich, ok := cached.(*RichMarket); ok {
@@ -192,9 +194,32 @@ func (c *Client) GetRichMarket(ctx context.Context, ticker string) (*RichMarket,
 				return rich, nil
 			}
 		}
-		c.logger.Debug("cache miss, fetching", "ticker", ticker)
 	}
 
+	// Coalesce concurrent requests for the same ticker
+	result, err, _ := c.sfGroup.Do(cacheKey, func() (any, error) {
+		// Double-check cache (another request may have just populated it)
+		if c.cacheTTL > 0 {
+			if cached, found := c.getCached(cacheKey); found {
+				if rich, ok := cached.(*RichMarket); ok {
+					c.logger.Debug("cache hit after singleflight", "ticker", ticker)
+					return rich, nil
+				}
+			}
+			c.logger.Debug("cache miss, fetching", "ticker", ticker)
+		}
+
+		return c.fetchRichMarket(ctx, ticker, cacheKey)
+	})
+
+	if err != nil {
+		return nil, err
+	}
+	return result.(*RichMarket), nil
+}
+
+// fetchRichMarket performs the actual fetch and caching. Called within singleflight.
+func (c *Client) fetchRichMarket(ctx context.Context, ticker, cacheKey string) (*RichMarket, error) {
 	type result[T any] struct {
 		data T
 		err  error
